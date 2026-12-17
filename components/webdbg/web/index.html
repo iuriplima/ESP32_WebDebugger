@@ -1,0 +1,753 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP32 Web Debugger</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--fg:#1c2230;--mut:#667085;--line:#e2e5ea;--acc:#2563eb;--accbg:#e8efff;--ok:#15803d;--warn:#b45309;--bad:#b91c1c;--badbg:#fdecec;--bar:#93b4f5;--mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace}
+@media (prefers-color-scheme:dark){:root{--bg:#0e1117;--card:#161a22;--fg:#e5e8ee;--mut:#98a2b3;--line:#272d38;--acc:#6ea8fe;--accbg:#1b2638;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--badbg:#3a1d1d;--bar:#3b5f9e}}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:8px 16px}
+.hrow{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center}
+.brand{font-weight:600}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--bad);margin-right:6px;vertical-align:middle}
+.dot.on{background:var(--ok)}
+.mut{color:var(--mut)}
+.mono{font-family:var(--mono);font-size:12.5px}
+nav{display:flex;gap:2px;flex-wrap:wrap;margin-top:8px}
+nav button{border:0;background:none;color:var(--mut);padding:6px 10px;border-radius:6px;cursor:pointer;font:inherit}
+nav button.act{background:var(--accbg);color:var(--acc);font-weight:600}
+main{padding:16px;max-width:1280px;margin:0 auto}
+section{display:none}
+section.act{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px}
+.card h3{margin:0 0 8px;font-size:15px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(380px,1fr))}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--mut);font-size:12.5px;white-space:nowrap}
+td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.scroll{overflow-x:auto}
+button.b,label.b{border:1px solid var(--line);background:var(--card);color:var(--fg);padding:5px 10px;border-radius:7px;cursor:pointer;font:inherit;display:inline-block}
+button.b:hover,label.b:hover{border-color:var(--acc)}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button.dan{color:var(--bad)}
+input[type=text],input[type=number],select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:4px 7px}
+input.mono{font-family:var(--mono)}
+.warn{color:var(--warn)}.bad{color:var(--bad)}.ok{color:var(--ok)}
+.alert{background:var(--badbg);border:1px solid var(--bad);color:var(--fg);border-radius:8px;padding:8px 10px;margin:8px 0}
+.bar{height:8px;background:var(--bar);border-radius:4px;min-width:1px}
+.barcell{width:38%}
+.pill{display:inline-block;padding:0 7px;border-radius:9px;font-size:12px;border:1px solid var(--line)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+pre{margin:0;white-space:pre;overflow-x:auto}
+canvas.spark{vertical-align:middle}
+.empty{color:var(--mut);padding:10px 0}
+.small{font-size:12.5px}
+@media (max-width:640px){main{padding:10px}.grid{grid-template-columns:1fr}.hide-sm{display:none}}
+</style>
+</head>
+<body>
+<header>
+  <div class="hrow">
+    <span class="brand"><span id="dot" class="dot"></span>ESP32 Web Debugger</span>
+    <span id="hdev" class="mut small">desconectado</span>
+    <span id="hrst" class="small"></span>
+    <span id="helf" class="small"></span>
+    <label class="b small" title="Arquivo .pio/build/&lt;env&gt;/firmware.elf do mesmo build gravado no chip">Carregar .elf<input id="elfin" type="file" accept=".elf" hidden></label>
+    <button class="b small dan" id="brst" title="Reinicia o ESP32">Reiniciar ESP32</button>
+  </div>
+  <nav id="tabs">
+    <button data-t="tasks" class="act">Tarefas</button>
+    <button data-t="where">Onde está</button>
+    <button data-t="vars">Variáveis</button>
+    <button data-t="points">Pontos de parada</button>
+    <button data-t="crash">Caixa-preta e core dump</button>
+    <button data-t="mem">Memória</button>
+  </nav>
+</header>
+<main>
+
+<section id="s-tasks" class="act">
+  <div class="card">
+    <h3>Tarefas do FreeRTOS</h3>
+    <div class="mut small" style="margin-bottom:6px">CPU = % de um núcleo no último segundo. "Onde" = PC atual (tarefas rodando) ou da última troca de contexto (as outras). "Mais tempo em" vem da amostragem.</div>
+    <div class="scroll"><table id="ttasks"></table></div>
+  </div>
+  <div class="card"><h3>Memória heap</h3><div id="heap" class="small"></div></div>
+</section>
+
+<section id="s-where">
+  <div class="row">
+    <span>Janela:</span>
+    <select id="win"><option value="1000">1 s</option><option value="3000" selected>3 s</option><option value="10000">10 s</option></select>
+    <label><input type="checkbox" id="freeze"> congelar</label>
+    <span id="wstat" class="mut small"></span>
+  </div>
+  <div id="wcores" class="grid"></div>
+</section>
+
+<section id="s-vars">
+  <div class="card">
+    <h3>Variáveis observadas</h3>
+    <div id="vnoelf" class="alert" hidden>Carregue o <b>firmware.elf</b> (botão no topo) para procurar variáveis pelo nome. Sem ele dá para observar por endereço.</div>
+    <div class="scroll"><table id="twatch"></table></div>
+    <div class="row" style="margin-top:8px">
+      <span class="small mut">Por endereço:</span>
+      <input id="vaddr" class="mono" type="text" placeholder="0x3ffb1234" size="12">
+      <input id="vsize" type="number" value="4" min="1" max="256" style="width:70px">
+      <button class="b" id="vaddbtn">Observar</button>
+    </div>
+  </div>
+  <div class="card">
+    <h3>Procurar no .elf</h3>
+    <div class="row"><input id="vq" type="text" placeholder="nome da variável (ex.: g_contador)" size="34"><span id="vqn" class="mut small"></span></div>
+    <div class="scroll"><table id="tsyms"></table></div>
+  </div>
+</section>
+
+<section id="s-points">
+  <div class="card">
+    <h3>Pontos de parada (DBG_POINT)</h3>
+    <div class="mut small" style="margin-bottom:6px">Um ponto aparece aqui depois que o código passa por ele pela primeira vez. Ativado, ele pausa a tarefa que passar por ali até você clicar em Continuar; as outras tarefas seguem rodando.</div>
+    <div class="scroll"><table id="tpoints"></table></div>
+  </div>
+</section>
+
+<section id="s-crash">
+  <div class="card">
+    <h3>Caixa-preta (antes do último reset)</h3>
+    <div id="bb" class="small"></div>
+  </div>
+  <div class="card">
+    <h3>Core dump gravado na flash</h3>
+    <div id="cd" class="small"></div>
+    <div class="row" style="margin-top:8px">
+      <button class="b" id="cdrefresh">Atualizar</button>
+      <a class="b" id="cddown" href="/coredump.bin" download style="text-decoration:none;color:inherit;border:1px solid var(--line);padding:5px 10px;border-radius:7px">Baixar coredump.bin</a>
+      <button class="b dan" id="cderase">Apagar core dump</button>
+    </div>
+    <div class="mut small" style="margin-top:6px">Análise completa no PC: <span class="mono">esp-coredump info_corefile -t raw -c coredump.bin firmware.elf</span></div>
+  </div>
+</section>
+
+<section id="s-mem">
+  <div class="card">
+    <h3>Memória</h3>
+    <div class="row">
+      <input id="maddr" class="mono" type="text" placeholder="endereço (0x...) ou nome de variável" size="30">
+      <input id="mlen" type="number" value="64" min="1" max="1024" style="width:80px">
+      <button class="b pri" id="mread">Ler</button>
+      <label><input type="checkbox" id="mauto"> atualizar sozinho</label>
+      <span id="msym" class="mut small"></span>
+    </div>
+    <pre id="mdump" class="mono"></pre>
+  </div>
+</section>
+
+</main>
+<script>
+'use strict';
+/* ==CORE-INICIO== funcoes sem DOM (testaveis no node) */
+const Core = (() => {
+  const K = new Uint32Array([
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]);
+
+  /* SHA-256 em JS puro: crypto.subtle so existe em HTTPS, e a pagina vem por http do ESP32. */
+  function sha256hex(bytes) {
+    const l = bytes.length;
+    const padLen = Math.ceil((l + 9) / 64) * 64;
+    const p = new Uint8Array(padLen);
+    p.set(bytes);
+    p[l] = 0x80;
+    const dv = new DataView(p.buffer);
+    dv.setUint32(padLen - 8, Math.floor(l / 0x20000000));
+    dv.setUint32(padLen - 4, (l * 8) >>> 0);
+    let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a,
+        h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+    const w = new Uint32Array(64);
+    for (let off = 0; off < padLen; off += 64) {
+      for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4);
+      for (let i = 16; i < 64; i++) {
+        const x = w[i - 15], y = w[i - 2];
+        const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+        const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+      }
+      let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+      for (let i = 0; i < 64; i++) {
+        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (h + S1 + ch + K[i] + w[i]) | 0;
+        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        const mj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + mj) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0;
+      h4 = (h4 + e) | 0; h5 = (h5 + f) | 0; h6 = (h6 + g) | 0; h7 = (h7 + h) | 0;
+    }
+    return [h0, h1, h2, h3, h4, h5, h6, h7].map(x => (x >>> 0).toString(16).padStart(8, '0')).join('');
+  }
+
+  /* Le a tabela de simbolos (.symtab) de um ELF de 32 bits.
+   * Devolve funcoes e objetos (variaveis) com nome, endereco, tamanho e secao. */
+  function parseElf(buf) {
+    const dv = new DataView(buf);
+    const u8 = new Uint8Array(buf);
+    if (u8.length < 52 || dv.getUint32(0, false) !== 0x7f454c46) throw new Error('não é um arquivo ELF');
+    if (u8[4] !== 1) throw new Error('só ELF de 32 bits');
+    const le = u8[5] === 1;
+    const machine = dv.getUint16(18, le);
+    const shoff = dv.getUint32(0x20, le), shentsize = dv.getUint16(0x2e, le);
+    const shnum = dv.getUint16(0x30, le), shstrndx = dv.getUint16(0x32, le);
+    const str = off => { let e = off; while (e < u8.length && u8[e]) e++; let s = ''; for (let i = off; i < e; i++) s += String.fromCharCode(u8[i]); return s; };
+    const sh = [];
+    for (let i = 0; i < shnum; i++) {
+      const o = shoff + i * shentsize;
+      sh.push({ nm: dv.getUint32(o, le), type: dv.getUint32(o + 4, le), flags: dv.getUint32(o + 8, le),
+                addr: dv.getUint32(o + 12, le), off: dv.getUint32(o + 16, le), size: dv.getUint32(o + 20, le),
+                link: dv.getUint32(o + 24, le) });
+    }
+    const shs = sh[shstrndx];
+    const secs = sh.map(s => shs ? str(shs.off + s.nm) : '');
+    const symtab = sh.find(s => s.type === 2);
+    if (!symtab) throw new Error('ELF sem tabela de símbolos');
+    const strtab = sh[symtab.link];
+    const funcs = [], objs = [];
+    for (let o = symtab.off; o + 16 <= symtab.off + symtab.size; o += 16) {
+      const nameOff = dv.getUint32(o, le), value = dv.getUint32(o + 4, le), size = dv.getUint32(o + 8, le);
+      const info = u8[o + 12], shndx = dv.getUint16(o + 14, le);
+      const type = info & 15, bind = info >> 4;
+      if (!size || !nameOff || shndx === 0 || shndx >= 0xff00) continue;
+      if (type !== 1 && type !== 2) continue;
+      const n = str(strtab.off + nameOff);
+      if (type === 2) funcs.push({ n, a: value, s: size });
+      else objs.push({ n, a: value, s: size, l: bind === 0 ? 1 : 0, sec: secs[shndx] || '' });
+    }
+    funcs.sort((x, y) => x.a - y.a);
+    objs.sort((x, y) => x.n < y.n ? -1 : x.n > y.n ? 1 : 0);
+    const arch = machine === 94 ? 'xtensa' : machine === 243 ? 'riscv' : 'm' + machine;
+    return { arch, funcs, objs };
+  }
+
+  /* endereco -> {name, off} usando a lista de funcoes ordenada por endereco */
+  function makeSymbolizer(funcs) {
+    const A = new Float64Array(funcs.map(f => f.a));
+    return addr => {
+      if (!addr) return null;
+      let lo = 0, hi = A.length - 1, k = -1;
+      while (lo <= hi) { const m = (lo + hi) >> 1; if (A[m] <= addr) { k = m; lo = m + 1; } else hi = m - 1; }
+      if (k < 0) return null;
+      const f = funcs[k];
+      if (addr >= f.a + f.s) return null;
+      return { name: f.n, off: addr - f.a };
+    };
+  }
+
+  function hexToBytes(h) {
+    const b = new Uint8Array(h.length >> 1);
+    for (let i = 0; i < b.length; i++) b[i] = parseInt(h.substr(i * 2, 2), 16);
+    return b;
+  }
+  function bytesToHex(b) { return Array.from(b, x => x.toString(16).padStart(2, '0')).join(''); }
+  function u32le(h, o) {
+    return ((parseInt(h.substr(o + 6, 2), 16) << 24) | (parseInt(h.substr(o + 4, 2), 16) << 16) |
+            (parseInt(h.substr(o + 2, 2), 16) << 8) | parseInt(h.substr(o, 2), 16)) >>> 0;
+  }
+  /* amostras em hex: (pc, ra, tarefa) x n */
+  function decodeSamples(hex) {
+    const n = Math.floor(hex.length / 24), out = new Array(n);
+    for (let i = 0; i < n; i++) out[i] = [u32le(hex, i * 24), u32le(hex, i * 24 + 8), u32le(hex, i * 24 + 16)];
+    return out;
+  }
+
+  const TYPES = {
+    u8: [1, 'Uint8'], i8: [1, 'Int8'], u16: [2, 'Uint16'], i16: [2, 'Int16'],
+    u32: [4, 'Uint32'], i32: [4, 'Int32'], f32: [4, 'Float32'], f64: [8, 'Float64'],
+    bool: [1, 'Uint8'], hex: [1, null], str: [1, null], x32: [4, 'Uint32']
+  };
+  function autoType(size) { return size === 1 ? 'u8' : size === 2 ? 'i16' : size === 4 ? 'i32' : size === 8 ? 'f64' : 'hex'; }
+
+  function fmtNum(v, t) {
+    if (t === 'bool') return v ? 'true' : 'false';
+    if (t === 'x32') return '0x' + (v >>> 0).toString(16).padStart(8, '0');
+    if (t === 'f32' || t === 'f64') return Number.isFinite(v) ? (+v.toPrecision(7)).toString() : String(v);
+    return String(v);
+  }
+  /* bytes -> {text, num} (num so para escalares numericos, para o grafico) */
+  function decodeValue(bytes, t) {
+    if (t === 'hex') return { text: bytesToHex(bytes).replace(/(..)(?!$)/g, '$1 '), num: null };
+    if (t === 'str') { let s = ''; for (const c of bytes) { if (!c) break; s += c >= 32 && c < 127 ? String.fromCharCode(c) : '·'; } return { text: JSON.stringify(s), num: null }; }
+    const [sz, get] = TYPES[t];
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const cnt = Math.floor(bytes.length / sz);
+    if (cnt === 1) { const v = dv['get' + get](0, true); return { text: fmtNum(v, t), num: t === 'bool' ? (v ? 1 : 0) : Number(v) }; }
+    const parts = [];
+    for (let i = 0; i < Math.min(cnt, 32); i++) parts.push(fmtNum(dv['get' + get](i * sz, true), t));
+    return { text: '[' + parts.join(', ') + (cnt > 32 ? ', …' : '') + ']', num: null };
+  }
+  /* texto digitado -> bytes para gravar. Em vetor: "indice=valor". Devolve {off, bytes} */
+  function encodeValue(input, t, size) {
+    input = input.trim();
+    if (t === 'hex') { const h = input.replace(/[\s,]/g, '').replace(/^0x/i, ''); if (!/^([0-9a-f]{2})+$/i.test(h)) throw new Error('hex inválido'); const b = hexToBytes(h); if (b.length > size) throw new Error('maior que a variável'); return { off: 0, bytes: b }; }
+    if (t === 'str') { let s = input; if (/^".*"$/.test(s)) s = JSON.parse(s); if (s.length > size - 1) throw new Error('máximo ' + (size - 1) + ' caracteres'); const b = new Uint8Array(s.length + 1); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i) & 255; return { off: 0, bytes: b }; }
+    const [sz, get] = TYPES[t];
+    let idx = 0, val = input;
+    const m = /^(\d+)\s*=\s*(.+)$/.exec(input);
+    if (m) { idx = +m[1]; val = m[2]; }
+    if ((idx + 1) * sz > size) throw new Error('índice fora da variável');
+    let v;
+    if (t === 'bool') v = /^(1|true|sim|on)$/i.test(val) ? 1 : /^(0|false|nao|não|off)$/i.test(val) ? 0 : NaN;
+    else if (t === 'f32' || t === 'f64') v = parseFloat(val);
+    else v = /^-?0x/i.test(val) ? (val[0] === '-' ? -parseInt(val.slice(1), 16) : parseInt(val, 16)) : parseInt(val, 10);
+    if (Number.isNaN(v)) throw new Error('valor inválido');
+    const b = new Uint8Array(sz);
+    new DataView(b.buffer)['set' + get](0, v, true);
+    return { off: idx * sz, bytes: b };
+  }
+
+  return { sha256hex, parseElf, makeSymbolizer, hexToBytes, bytesToHex, u32le, decodeSamples, TYPES, autoType, decodeValue, encodeValue };
+})();
+if (typeof module !== 'undefined') module.exports = Core;
+/* ==CORE-FIM== */
+
+if (typeof document !== 'undefined') (() => {
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const hex8 = v => '0x' + (v >>> 0).toString(16).padStart(8, '0');
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+};
+
+/* ---------------------------------------------------------------- conexao websocket */
+const host = new URLSearchParams(location.search).get('host') || location.host;
+const WS = { s: null, up: false, id: 0, pend: new Map() };
+function connect() {
+  let s;
+  try { s = new WebSocket('ws://' + host + '/ws'); } catch (e) { setTimeout(connect, 2000); return; }
+  WS.s = s;
+  s.onopen = () => { WS.up = true; setConn(true); onConnected(); };
+  s.onclose = () => {
+    WS.up = false; setConn(false);
+    for (const p of WS.pend.values()) p.rej(new Error('conexão perdida'));
+    WS.pend.clear();
+    setTimeout(connect, 1500);
+  };
+  s.onerror = () => {};
+  s.onmessage = ev => {
+    let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+    const p = WS.pend.get(m.id);
+    if (!p) return;
+    WS.pend.delete(m.id); clearTimeout(p.t);
+    m.ok ? p.res(m) : p.rej(new Error(m.err || 'erro'));
+  };
+}
+function rq(cmd, args) {
+  if (!WS.up) return Promise.reject(new Error('desconectado'));
+  const id = ++WS.id;
+  return new Promise((res, rej) => {
+    const t = setTimeout(() => { WS.pend.delete(id); rej(new Error('sem resposta')); }, 5000);
+    WS.pend.set(id, { res, rej, t });
+    WS.s.send(JSON.stringify(Object.assign({ id, cmd }, args || {})));
+  });
+}
+function setConn(on) { $('dot').classList.toggle('on', on); if (!on) $('hdev').textContent = 'desconectado: tentando de novo…'; }
+
+/* laco que repete fn a cada ms milissegundos, sem sobrepor chamadas */
+function loop(fn, ms) { (async function run() { try { if (WS.up) await fn(); } catch (e) { } setTimeout(run, typeof ms === 'function' ? ms() : ms); })(); }
+
+/* ---------------------------------------------------------------- estado */
+const St = {
+  info: null, sym: null, elf: null, elfSha: null,
+  taskName: new Map(), tasksPrev: null, cpu: new Map(),
+  seq: [0, 0], samples: [[], []], lost: 0,
+  tab: 'tasks'
+};
+const MAXS = 10000;   /* amostras guardadas por nucleo (10 s a 1 kHz) */
+
+function symTxt(addr) {
+  if (!addr) return '—';
+  const s = St.sym && St.sym(addr);
+  return s ? s.name + (s.off ? '+' + s.off : '') : hex8(addr);
+}
+function symHtml(addr) {
+  if (!addr) return '<span class="mut">—</span>';
+  const s = St.sym && St.sym(addr);
+  return s ? `<span title="${hex8(addr)}">${esc(s.name)}${s.off ? '<span class="mut">+' + s.off + '</span>' : ''}</span>` : `<span class="mono">${hex8(addr)}</span>`;
+}
+function fnOf(addr) { const s = St.sym && St.sym(addr); return s ? s.name : hex8(addr & ~0xf); }
+function taskName(h) { return St.taskName.get(h) || hex8(h); }
+function fmtMs(ms) { const s = Math.floor(ms / 1000); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? h + 'h' : '') + (h || m ? m + 'min ' : '') + (s % 60) + 's'; }
+
+/* ---------------------------------------------------------------- abas */
+$('tabs').onclick = e => {
+  const t = e.target.dataset.t; if (!t) return;
+  St.tab = t;
+  for (const b of $('tabs').children) b.classList.toggle('act', b.dataset.t === t);
+  for (const s of document.querySelectorAll('main section')) s.classList.toggle('act', s.id === 's-' + t);
+  if (t === 'crash') loadCrash();
+  if (t === 'vars') renderSyms();
+};
+
+/* ---------------------------------------------------------------- info do chip */
+async function pollInfo() {
+  const i = await rq('info');
+  const prev = St.info;
+  St.info = i;
+  if (prev && i.uptime_ms < prev.uptime_ms) { St.seq = [0, 0]; St.samples = [[], []]; St.tasksPrev = null; }
+  $('hdev').innerHTML = `${esc(i.chip)} · ${i.cores} núcleo(s) · IDF ${esc(i.idf)} · ${esc(i.app)} ${esc(i.ver)} · ligado há ${fmtMs(i.uptime_ms)} · <span class="mono">${esc(i.net)}</span>`;
+  const r = i.reset;
+  $('hrst').innerHTML = (r === 1 || r === 0) ? '' : `<span class="pill bad" title="motivo do último reset">reset: ${esc(i.reset_str)}</span>`;
+  $('heap').innerHTML = `Livre: <b>${(i.heap_free / 1024).toFixed(1)} kB</b> · mínimo desde o boot: ${(i.heap_min / 1024).toFixed(1)} kB · maior bloco: ${(i.heap_largest / 1024).toFixed(1)} kB`;
+  if (!St.sym) tryCachedSymbols();
+  renderElfState();
+}
+
+/* ---------------------------------------------------------------- .elf */
+function validSha(s) { return s && /^[0-9a-f]{64}$/.test(s) && !/^0+$/.test(s); }
+function renderElfState() {
+  const dev = St.info && St.info.elf_sha256;
+  let h;
+  if (!St.sym) h = '<span class="warn">sem .elf: endereços sem nome</span>';
+  else if (!validSha(dev) || !St.elfSha) h = `<span class="ok">.elf carregado</span> <span class="mut">(${St.elf.funcs.length} funções, ${St.elf.objs.length} variáveis)</span>`;
+  else if (dev === St.elfSha) h = `<span class="ok">.elf confere com o firmware</span> <span class="mut">(${St.elf.funcs.length} funções, ${St.elf.objs.length} variáveis)</span>`;
+  else h = '<span class="bad">.elf DIFERENTE do firmware gravado: nomes podem estar errados</span>';
+  $('helf').innerHTML = h;
+  $('vnoelf').hidden = !!St.sym;
+}
+function useElf(elf, sha) {
+  St.elf = elf; St.elfSha = sha; St.sym = Core.makeSymbolizer(elf.funcs);
+  St.fnCache = new Map();
+  renderElfState(); renderSyms(); loadWatches();
+}
+function tryCachedSymbols() {
+  const dev = St.info && St.info.elf_sha256;
+  if (!validSha(dev)) return;
+  const c = LS.get('webdbg.elf.' + dev, null);
+  if (c) useElf(c, dev);
+}
+$('elfin').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  $('helf').textContent = 'lendo ' + f.name + '…';
+  try {
+    const buf = await f.arrayBuffer();
+    const elf = Core.parseElf(buf);
+    const sha = Core.sha256hex(new Uint8Array(buf));
+    useElf(elf, sha);
+    if (validSha(St.info && St.info.elf_sha256) && sha === St.info.elf_sha256) {
+      if (!LS.set('webdbg.elf.' + sha, elf)) console.warn('símbolos grandes demais para guardar no navegador');
+    }
+  } catch (err) { $('helf').innerHTML = '<span class="bad">erro no .elf: ' + esc(err.message) + '</span>'; }
+  e.target.value = '';
+};
+
+/* ---------------------------------------------------------------- amostragem */
+async function pollSamples() {
+  if ($('freeze').checked && St.tab === 'where') return;
+  const r = await rq('samples', { since: St.seq });
+  r.cores.forEach((c, i) => {
+    if (St.seq[i] && c.first > St.seq[i]) St.lost += c.first - St.seq[i];
+    const arr = Core.decodeSamples(c.hex);
+    const buf = St.samples[i] || (St.samples[i] = []);
+    for (const s of arr) buf.push(s);
+    if (buf.length > MAXS) buf.splice(0, buf.length - MAXS);
+    St.seq[i] = c.first + c.n;
+  });
+  if (St.tab === 'where') renderWhere();
+}
+function fnKey(pc) {
+  if (!St.fnCache) St.fnCache = new Map();
+  let k = St.fnCache.get(pc);
+  if (k === undefined) { k = fnOf(pc); St.fnCache.set(pc, k); }
+  return k;
+}
+/* estatistica da janela: por tarefa e por funcao */
+function stats(core, ms) {
+  const hz = (St.info && St.info.tick_hz) || 1000;
+  const all = St.samples[core] || [];
+  const n = Math.min(all.length, Math.round(ms * hz / 1000));
+  const win = all.slice(all.length - n);
+  const byTask = new Map(), byFn = new Map();
+  for (const [pc, , t] of win) {
+    byTask.set(t, (byTask.get(t) || 0) + 1);
+    const f = fnKey(pc);
+    let e = byFn.get(f); if (!e) byFn.set(f, e = { n: 0, tasks: new Map(), pc });
+    e.n++; e.tasks.set(t, (e.tasks.get(t) || 0) + 1);
+  }
+  return { n, win, byTask, byFn, last: win[win.length - 1] };
+}
+const isIdle = t => /^IDLE/.test(taskName(t));
+function renderWhere() {
+  const cores = (St.info && St.info.cores) || 1;
+  const ms = +$('win').value;
+  let html = '';
+  for (let c = 0; c < cores; c++) {
+    const s = stats(c, ms);
+    const two = stats(c, 2000);
+    let alert = '';
+    if (two.n > 200) {
+      const top = [...two.byFn.entries()].sort((a, b) => b[1].n - a[1].n)[0];
+      const topTask = top && [...top[1].tasks.entries()].sort((a, b) => b[1] - a[1])[0][0];
+      if (top && top[1].n / two.n >= 0.9 && !isIdle(topTask)) {
+        alert = `<div class="alert">Parece preso: <b>${esc(top[0])}</b> (tarefa <b>${esc(taskName(topTask))}</b>) em ${Math.round(100 * top[1].n / two.n)}% das amostras dos últimos 2 s.</div>`;
+      }
+    }
+    const tasks = [...s.byTask.entries()].sort((a, b) => b[1] - a[1]);
+    const fns = [...s.byFn.entries()].sort((a, b) => b[1].n - a[1].n).slice(0, 14);
+    html += `<div class="card"><h3>Núcleo ${c}</h3>`;
+    html += s.last ? `<div>Agora: <b>${esc(taskName(s.last[2]))}</b> em ${symHtml(s.last[0])} <span class="mut small">chamada por ${symHtml(s.last[1])}</span></div>` : '<div class="empty">sem amostras ainda</div>';
+    html += alert;
+    html += '<table style="margin-top:8px"><tr><th>Tarefa</th><th class="barcell"></th><th class="n">%</th></tr>';
+    for (const [t, k] of tasks) { const p = 100 * k / s.n; html += `<tr><td>${esc(taskName(t))}</td><td class="barcell"><div class="bar" style="width:${p}%"></div></td><td class="n">${p.toFixed(1)}</td></tr>`; }
+    html += '</table><table style="margin-top:10px"><tr><th>Função</th><th class="barcell"></th><th class="n">%</th></tr>';
+    for (const [f, e] of fns) {
+      const p = 100 * e.n / s.n;
+      const tl = [...e.tasks.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => taskName(t)).slice(0, 2).join(', ');
+      html += `<tr><td>${esc(f)} <span class="mut small">${esc(tl)}</span></td><td class="barcell"><div class="bar" style="width:${p}%"></div></td><td class="n">${p.toFixed(1)}</td></tr>`;
+    }
+    html += `</table><div class="mut small" style="margin-top:6px">${s.n} amostras</div></div>`;
+  }
+  $('wcores').innerHTML = html;
+  $('wstat').textContent = St.lost ? `${St.lost} amostras perdidas (atualização atrasou)` : '';
+}
+$('win').onchange = renderWhere;
+
+/* ---------------------------------------------------------------- tarefas */
+const STATE = ['Rodando', 'Pronta', 'Bloqueada', 'Suspensa', 'Apagada', 'Inválida'];
+async function pollTasks() {
+  const r = await rq('tasks');
+  for (const t of r.tasks) St.taskName.set(t.h, t.name);
+  const prev = St.tasksPrev;
+  if (prev && r.total > prev.total) {
+    const dt = r.total - prev.total;
+    const pm = new Map(prev.tasks.map(t => [t.h, t.rt]));
+    for (const t of r.tasks) if (pm.has(t.h)) St.cpu.set(t.h, 100 * ((t.rt - pm.get(t.h)) >>> 0) / dt);
+  }
+  St.tasksPrev = r;
+  if (St.tab === 'tasks') renderTasks(r);
+}
+function topFnOfTask(h) {
+  let best = null;
+  for (let c = 0; c < St.samples.length; c++) {
+    const s = stats(c, 3000);
+    for (const [f, e] of s.byFn) { const k = e.tasks.get(h) || 0; if (k && (!best || k > best.k)) best = { f, k, n: s.byTask.get(h) }; }
+  }
+  return best;
+}
+function renderTasks(r) {
+  const multi = St.info && St.info.cores > 1;
+  const rows = r.tasks.slice().sort((a, b) => (St.cpu.get(b.h) || 0) - (St.cpu.get(a.h) || 0) || a.name.localeCompare(b.name));
+  let h = `<tr><th>Tarefa</th><th>Estado</th>${multi ? '<th>Núcleo</th>' : ''}<th class="n">Prio</th><th class="n">CPU %</th><th class="n">Pilha livre</th><th>Onde</th><th class="hide-sm">Mais tempo em (3 s)</th><th class="hide-sm">Último DBG_TRACE</th></tr>`;
+  for (const t of rows) {
+    const cpu = St.cpu.get(t.h);
+    const st = t.on >= 0 ? `<b>Rodando</b>` : STATE[t.state] || t.state;
+    const core = t.on >= 0 ? `<b>${t.on}</b>` : (t.aff < 0 ? '<span class="mut">qualquer</span>' : t.aff);
+    const stk = t.stack < 512 ? `<span class="bad">${t.stack}</span>` : t.stack;
+    const tf = topFnOfTask(t.h);
+    const trace = t.tf ? `${esc(t.tf)}:${t.tl} <span class="mut">há ${fmtMs(t.ta)}</span>` : '<span class="mut">—</span>';
+    h += `<tr><td><b>${esc(t.name)}</b></td><td>${st}</td>${multi ? `<td>${core}</td>` : ''}<td class="n">${t.prio}</td><td class="n">${cpu === undefined ? '…' : cpu.toFixed(1)}</td><td class="n">${stk}</td><td>${symHtml(t.pc)}</td><td class="hide-sm">${tf ? esc(tf.f) + ` <span class="mut">${Math.round(100 * tf.k / tf.n)}%</span>` : '<span class="mut">—</span>'}</td><td class="hide-sm small">${trace}</td></tr>`;
+  }
+  $('ttasks').innerHTML = h;
+}
+
+/* ---------------------------------------------------------------- variaveis */
+let watches = [];
+const watchKey = () => 'webdbg.watch.' + (validSha(St.info && St.info.elf_sha256) ? St.info.elf_sha256 : 'x');
+function saveWatches() { LS.set(watchKey(), watches.map(w => ({ n: w.n, a: w.a, s: w.s, t: w.t }))); }
+function loadWatches() {
+  const saved = LS.get(watchKey(), null);
+  if (saved && !watches.length) { watches = saved.map(w => Object.assign({ hist: [] }, w)); renderWatchTable(); }
+}
+function addWatch(n, a, s) {
+  if (watches.some(w => w.a === a && w.s === s)) return;
+  watches.push({ n, a, s, t: Core.autoType(s), hist: [], val: null });
+  saveWatches(); renderWatchTable();
+}
+function renderWatchTable() {
+  if (!watches.length) { $('twatch').innerHTML = '<tr><td class="empty">Nenhuma variável. Procure abaixo e clique em Observar.</td></tr>'; return; }
+  let h = '<tr><th>Nome</th><th>Endereço</th><th class="n">Bytes</th><th>Tipo</th><th>Valor</th><th class="hide-sm">Histórico</th><th>Alterar</th><th></th></tr>';
+  watches.forEach((w, i) => {
+    const opts = Object.keys(Core.TYPES).map(t => `<option ${t === w.t ? 'selected' : ''}>${t}</option>`).join('');
+    h += `<tr><td><b>${esc(w.n)}</b></td><td class="mono">${hex8(w.a)}</td><td class="n">${w.s}</td><td><select data-i="${i}" class="wt">${opts}</select></td><td class="mono" id="wv${i}">…</td><td class="hide-sm"><canvas class="spark" id="wc${i}" width="140" height="26"></canvas></td><td><input type="text" class="mono wi" data-i="${i}" size="10" placeholder="${w.s > (Core.TYPES[w.t] || [1])[0] && w.t !== 'str' && w.t !== 'hex' ? 'índice=valor' : 'novo valor'}"></td><td><button class="b wd" data-i="${i}" title="Parar de observar">✕</button></td></tr>`;
+  });
+  $('twatch').innerHTML = h;
+}
+$('twatch').addEventListener('change', e => {
+  if (e.target.classList.contains('wt')) { const w = watches[+e.target.dataset.i]; w.t = e.target.value; w.hist = []; saveWatches(); renderWatchTable(); }
+});
+$('twatch').addEventListener('click', e => {
+  if (e.target.classList.contains('wd')) { watches.splice(+e.target.dataset.i, 1); saveWatches(); renderWatchTable(); }
+});
+$('twatch').addEventListener('keydown', async e => {
+  if (e.key !== 'Enter' || !e.target.classList.contains('wi')) return;
+  const w = watches[+e.target.dataset.i];
+  try {
+    if (St.info && !St.info.write) throw new Error('escrita desativada no firmware');
+    const { off, bytes } = Core.encodeValue(e.target.value, w.t, w.s);
+    await rq('write', { addr: w.a + off, hex: Core.bytesToHex(bytes) });
+    e.target.value = ''; e.target.style.borderColor = 'var(--ok)';
+  } catch (err) { e.target.style.borderColor = 'var(--bad)'; e.target.title = err.message; alert(err.message); }
+});
+async function pollWatches() {
+  if (St.tab !== 'vars' || !watches.length) return;
+  const r = await rq('readm', { items: watches.map(w => [w.a, Math.min(w.s, 256)]) });
+  r.vals.forEach((hx, i) => {
+    const w = watches[i]; if (!w) return;
+    const el = $('wv' + i); if (!el) return;
+    if (hx === null) { el.innerHTML = '<span class="bad">não legível</span>'; return; }
+    const v = Core.decodeValue(Core.hexToBytes(hx), w.t);
+    el.textContent = v.text;
+    if (v.num !== null) { w.hist.push(v.num); if (w.hist.length > 140) w.hist.shift(); spark($('wc' + i), w.hist); }
+  });
+}
+function spark(cv, h) {
+  if (!cv || h.length < 2) return;
+  const g = cv.getContext('2d'), W = cv.width, H = cv.height;
+  let mn = Math.min(...h), mx = Math.max(...h); if (mn === mx) { mn -= 1; mx += 1; }
+  g.clearRect(0, 0, W, H);
+  g.strokeStyle = getComputedStyle(document.body).getPropertyValue('--acc'); g.lineWidth = 1.5;
+  g.beginPath();
+  h.forEach((v, i) => { const x = i * (W - 1) / 139, y = H - 2 - (v - mn) / (mx - mn) * (H - 4); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+  g.stroke();
+}
+function renderSyms() {
+  if (!St.elf) { $('tsyms').innerHTML = ''; $('vqn').textContent = ''; return; }
+  const q = $('vq').value.trim().toLowerCase();
+  const list = St.elf.objs.filter(o => !q || o.n.toLowerCase().includes(q));
+  $('vqn').textContent = list.length + ' encontrada(s)' + (list.length > 200 ? ', mostrando 200' : '');
+  let h = '<tr><th>Nome</th><th>Endereço</th><th class="n">Bytes</th><th class="hide-sm">Seção</th><th></th></tr>';
+  for (const o of list.slice(0, 200)) h += `<tr><td>${esc(o.n)}${o.l ? ' <span class="pill" title="static: visível só no próprio arquivo">static</span>' : ''}</td><td class="mono">${hex8(o.a)}</td><td class="n">${o.s}</td><td class="mut small hide-sm">${esc(o.sec)}</td><td><button class="b vadd" data-a="${o.a}" data-s="${o.s}" data-n="${esc(o.n)}">Observar</button></td></tr>`;
+  $('tsyms').innerHTML = h;
+}
+$('vq').oninput = renderSyms;
+$('tsyms').onclick = e => { const b = e.target.closest('.vadd'); if (b) addWatch(b.dataset.n, +b.dataset.a, +b.dataset.s); };
+$('vaddbtn').onclick = () => {
+  const a = parseInt($('vaddr').value, 16), s = +$('vsize').value;
+  if (!(a > 0) || !(s > 0)) return alert('endereço ou tamanho inválido');
+  addWatch(hex8(a), a, s);
+};
+
+/* ---------------------------------------------------------------- pontos de parada */
+async function pollPoints() {
+  if (St.tab !== 'points') return;
+  const r = await rq('points');
+  if (!r.points.length) { $('tpoints').innerHTML = '<tr><td class="empty">Nenhum ponto registrado ainda. Use DBG_POINT("nome") no código.</td></tr>'; return; }
+  let h = '<tr><th>Nome</th><th>Arquivo:linha</th><th class="n">Passagens</th><th>Ativo</th><th>Situação</th></tr>';
+  for (const p of r.points) {
+    h += `<tr><td><b>${esc(p.name)}</b></td><td class="mono small">${esc(p.file)}:${p.line}</td><td class="n">${p.hits}</td><td><input type="checkbox" class="pen" data-p="${p.p}" ${p.en ? 'checked' : ''}></td><td>${p.paused ? `<span class="bad">tarefa <b>${esc(p.paused)}</b> parada aqui</span> <button class="b pri pgo" data-p="${p.p}">Continuar</button>` : '<span class="mut">—</span>'}</td></tr>`;
+  }
+  $('tpoints').innerHTML = h;
+}
+$('tpoints').onchange = async e => { if (e.target.classList.contains('pen')) { await rq('point', { p: +e.target.dataset.p, en: e.target.checked }).catch(err => alert(err.message)); pollPoints(); } };
+$('tpoints').onclick = async e => { if (e.target.classList.contains('pgo')) { await rq('go', { p: +e.target.dataset.p }).catch(err => alert(err.message)); pollPoints(); } };
+
+/* ---------------------------------------------------------------- caixa-preta e core dump */
+const XT_CAUSE = { 0: 'IllegalInstruction', 2: 'InstructionFetchError', 3: 'LoadStoreError', 6: 'IntegerDivideByZero', 9: 'LoadStoreAlignment', 20: 'InstFetchProhibited', 28: 'LoadProhibited (leitura de endereço inválido)', 29: 'StoreProhibited (escrita em endereço inválido)' };
+const RV_CAUSE = { 0: 'endereço de instrução desalinhado', 1: 'falha de acesso à instrução', 2: 'instrução ilegal', 3: 'breakpoint', 4: 'leitura desalinhada', 5: 'falha de leitura (endereço inválido)', 6: 'escrita desalinhada', 7: 'falha de escrita (endereço inválido)' };
+async function loadCrash() {
+  try {
+    const b = await rq('blackbox');
+    if (!b.valid) $('bb').innerHTML = '<div class="empty">Sem dados: o último boot foi por energia ligada (ou a caixa-preta ainda não tinha nada).</div>';
+    else {
+      const names = new Map(b.names.map(([t, n]) => [t, n]));
+      const nm = t => names.get(t) || hex8(t);
+      let h = `<div>Motivo do reset: <b class="bad">${esc(b.reason_str)}</b> · estava ligado havia ~${fmtMs(b.uptime_ms)}</div>`;
+      b.cores.forEach((c, i) => {
+        const s = Core.decodeSamples(c.hex);
+        if (!s.length) return;
+        const byFn = new Map();
+        for (const [pc, , t] of s) { const k = fnOf(pc) + '\u0000' + nm(t); byFn.set(k, (byFn.get(k) || 0) + 1); }
+        const top = [...byFn.entries()].sort((a, b) => b[1] - a[1]);
+        const last = s[s.length - 1];
+        h += `<div class="card" style="margin-top:10px"><b>Núcleo ${i}</b> · últimas ${s.length} amostras antes do reset<div style="margin:6px 0">Última: tarefa <b>${esc(nm(last[2]))}</b> em ${symHtml(last[0])} <span class="mut">chamada por ${symHtml(last[1])}</span></div><table><tr><th>Função</th><th>Tarefa</th><th class="n">%</th></tr>`;
+        for (const [k, n] of top.slice(0, 8)) { const [f, t] = k.split('\u0000'); h += `<tr><td>${esc(f)}</td><td>${esc(t)}</td><td class="n">${(100 * n / s.length).toFixed(0)}</td></tr>`; }
+        h += '</table></div>';
+      });
+      $('bb').innerHTML = h;
+    }
+  } catch (e) { $('bb').textContent = 'erro: ' + e.message; }
+  try {
+    const c = await rq('coredump');
+    if (!c.present) { $('cd').innerHTML = '<div class="empty">Nenhum core dump gravado.</div>'; return; }
+    let h = `<div>Tamanho: ${c.size} bytes · ${c.valid ? '<span class="ok">íntegro</span>' : '<span class="bad">corrompido</span>'}</div>`;
+    if (c.task !== undefined) {
+      h += `<div style="margin-top:6px">Tarefa que caiu: <b>${esc(c.task)}</b> · PC: ${symHtml(c.pc)}</div>`;
+      if (c.cause !== undefined) h += `<div>Exceção: ${esc(XT_CAUSE[c.cause] || 'causa ' + c.cause)} · endereço acessado: <span class="mono">${hex8(c.vaddr)}</span></div>`;
+      if (c.mcause !== undefined) h += `<div>Exceção: ${esc(c.mcause >>> 31 ? 'interrupção ' + (c.mcause & 0x7fffffff) : (RV_CAUSE[c.mcause] || 'mcause ' + c.mcause))} · mtval: <span class="mono">${hex8(c.mtval)}</span></div>`;
+      if (c.bt) {
+        h += '<div style="margin-top:6px"><b>Pilha de chamadas</b>' + (c.corrupted ? ' <span class="bad">(corrompida)</span>' : '') + '</div><ol class="mono small">';
+        for (const a of c.bt) h += `<li>${symHtml(a)}</li>`;
+        h += '</ol>';
+      }
+      if (c.stack) {
+        /* RISC-V: o chip nao monta a pilha de chamadas; procuramos na pilha palavras que caem dentro de funcoes */
+        const st = c.stack, cand = [];
+        for (let o = 0; o + 8 <= st.length; o += 8) { const v = Core.u32le(st, o); const s = St.sym && St.sym(v); if (s) cand.push(v); }
+        h += `<div style="margin-top:6px"><b>Prováveis endereços de retorno na pilha</b> <span class="mut">(ra = ${symHtml(c.ra)})</span></div>`;
+        h += cand.length ? '<ol class="mono small">' + cand.slice(0, 16).map(a => `<li>${symHtml(a)}</li>`).join('') + '</ol>' : `<div class="mut">${St.sym ? 'nenhum' : 'carregue o .elf para analisar'}</div>`;
+      }
+      if (c.elf_sha256 && St.info && St.info.elf_sha256 && !St.info.elf_sha256.startsWith(c.elf_sha256)) h += '<div class="warn">Este core dump é de outro firmware (SHA diferente).</div>';
+    }
+    $('cd').innerHTML = h;
+  } catch (e) { $('cd').textContent = 'erro: ' + e.message; }
+}
+$('cdrefresh').onclick = loadCrash;
+$('cderase').onclick = async () => { if (confirm('Apagar o core dump da flash?')) { await rq('coredump_erase').catch(e => alert(e.message)); loadCrash(); } };
+$('cddown').href = (host === location.host ? '' : 'http://' + host) + '/coredump.bin';
+$('brst').onclick = () => { if (confirm('Reiniciar o ESP32?')) rq('restart').catch(() => {}); };
+
+/* ---------------------------------------------------------------- memoria */
+function resolveAddr(txt) {
+  txt = txt.trim();
+  if (St.elf) { const o = St.elf.objs.find(x => x.n === txt); if (o) return { a: o.a, s: o.s, n: o.n }; }
+  const a = parseInt(txt.replace(/^0x/i, ''), 16);
+  return a > 0 ? { a } : null;
+}
+async function readMem() {
+  const r = resolveAddr($('maddr').value);
+  if (!r) { $('mdump').textContent = 'endereço inválido'; return; }
+  if (r.s && document.activeElement !== $('mlen')) $('mlen').value = Math.min(r.s, 1024);
+  const len = Math.max(1, Math.min(1024, +$('mlen').value || 64));
+  $('msym').textContent = r.n ? `${r.n} @ ${hex8(r.a)}` : '';
+  try {
+    const m = await rq('read', { addr: r.a, len });
+    const b = Core.hexToBytes(m.hex);
+    let out = '';
+    for (let o = 0; o < b.length; o += 16) {
+      const row = b.subarray(o, o + 16);
+      out += hex8(r.a + o).slice(2) + '  ' + Array.from(row, x => x.toString(16).padStart(2, '0')).join(' ').padEnd(48) + ' ' + Array.from(row, x => x >= 32 && x < 127 ? String.fromCharCode(x) : '.').join('') + '\n';
+    }
+    $('mdump').textContent = out;
+  } catch (e) { $('mdump').textContent = 'erro: ' + e.message; }
+}
+$('mread').onclick = readMem;
+$('maddr').onkeydown = e => { if (e.key === 'Enter') readMem(); };
+
+/* ---------------------------------------------------------------- partida */
+async function onConnected() {
+  try { await pollInfo(); } catch (e) { }
+  loadWatches(); renderWatchTable();
+}
+connect();
+loop(pollInfo, 3000);
+loop(pollSamples, 200);
+loop(pollTasks, 1000);
+loop(pollWatches, 250);
+loop(pollPoints, 1000);
+loop(async () => { if (St.tab === 'mem' && $('mauto').checked) await readMem(); }, 500);
+setInterval(() => { if (St.tab === 'where' && !$('freeze').checked) renderWhere(); }, 500);
+})();
+</script>
+</body>
+</html>

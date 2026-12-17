@@ -1,0 +1,60 @@
+/* webdbg_priv.h: declaracoes compartilhadas entre os arquivos do componente (nao e API publica). */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "esp_err.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "webdbg.h"
+
+#define WEBDBG_CORES configNUMBER_OF_CORES
+
+/* Uma amostra: onde a tarefa estava quando o tick do FreeRTOS a interrompeu. */
+typedef struct {
+    uint32_t pc;    /* endereco da instrucao interrompida */
+    uint32_t ra;    /* endereco de retorno (quem chamou a funcao); 0 se desconhecido */
+    uint32_t task;  /* TCB (handle) da tarefa interrompida */
+} webdbg_sample_t;
+
+/* ---- webdbg_sampler.c: amostragem de PC e caixa-preta ---------------------------------------- */
+void webdbg_sampler_start(void);
+uint32_t webdbg_sampler_capacity(void);
+uint32_t webdbg_sampler_seq(int core);
+/* Copia as amostras de numero >= since (as mais antigas que ja sairam do buffer sao puladas).
+ * Devolve quantas copiou; *first recebe o numero de sequencia da primeira copiada. */
+int webdbg_sampler_copy(int core, uint32_t since, webdbg_sample_t *out, int max, uint32_t *first);
+bool webdbg_sampler_last(int core, webdbg_sample_t *out);
+/* PC salvo de uma tarefa que NAO esta rodando (frame gravado na ultima troca de contexto). */
+bool webdbg_task_saved_pc(void *task, uint32_t *pc, uint32_t *ra);
+/* Tarefa rodando agora em cada nucleo. */
+void *webdbg_running_task(int core);
+
+/* Caixa-preta: amostras de antes do ultimo reset, guardadas na memoria RTC. */
+typedef struct {
+    bool valid;
+    int reason;                 /* esp_reset_reason_t do boot atual */
+    uint32_t uptime_ms;         /* tempo ligado antes do reset (aprox., atualizado a cada 500 ms) */
+    uint32_t seq[WEBDBG_CORES]; /* amostras totais em cada nucleo antes do reset */
+    uint32_t count[WEBDBG_CORES]; /* amostras guardadas em cada nucleo */
+    const webdbg_sample_t *samples[WEBDBG_CORES]; /* em ordem cronologica */
+    uint32_t names_count;
+    const uint32_t *name_tcb;   /* names_count TCBs */
+    const char (*names)[16];    /* nomes correspondentes */
+} webdbg_blackbox_t;
+
+const webdbg_blackbox_t *webdbg_blackbox(void);
+/* Atualiza na RTC a tabela TCB -> nome das tarefas e o tempo ligado (chamado periodicamente). */
+void webdbg_blackbox_update(const TaskStatus_t *tasks, UBaseType_t n);
+
+/* ---- webdbg_points.c: rastros (DBG_TRACE) e pontos de parada (DBG_POINT) ---------------------- */
+bool webdbg_trace_get(void *task, const char **file, int *line, uint32_t *tick);
+webdbg_point_t *webdbg_points_first(void);
+webdbg_point_t *webdbg_point_find(uint32_t id);
+
+/* ---- webdbg_wifi.c ------------------------------------------------------------------------------ */
+esp_err_t webdbg_wifi_start(void);
+const char *webdbg_wifi_desc(void);
+
+/* ---- webdbg_server.c ---------------------------------------------------------------------------- */
+esp_err_t webdbg_server_start(void);

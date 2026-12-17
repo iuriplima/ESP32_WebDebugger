@@ -1,0 +1,27 @@
+# --- Servidor web com websocket
+CONFIG_HTTPD_WS_SUPPORT=y
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+
+# --- FreeRTOS: estado das tarefas, uso de CPU e nucleo de cada tarefa.
+# Tick de 1 kHz = 1000 amostras de PC por segundo em cada nucleo.
+CONFIG_FREERTOS_HZ=1000
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID=y
+
+# --- Travamento vira panic: o watchdog de tarefas reinicia o chip e grava o core dump.
+# A caixa-preta (RTC) guarda as ultimas amostras de PC de antes do reset.
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_INIT=y
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+
+# --- Tabela de particoes com a particao de core dump
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# --- Otimizacao de depuracao (-Og): variaveis e funcoes ficam mais faceis de seguir
+CONFIG_COMPILER_OPTIMIZATION_DEBUG=y

@@ -1,0 +1,56 @@
+# Protocolo entre a página e o ESP32
+
+A página abre um websocket em `ws://<ip>/ws` e manda comandos em JSON. Cada comando leva um `id`;
+a resposta devolve o mesmo `id` com `"ok": true` e os dados, ou `"ok": false` e `"err"`.
+
+```json
+→ {"id": 7, "cmd": "read", "addr": 1073470524, "len": 4}
+← {"id": 7, "ok": true, "addr": 1073470524, "hex": "2a000000"}
+```
+
+Números de endereço vão em decimal (JSON não tem hex). Dados binários vão como texto hex, na ordem
+da memória (little-endian).
+
+## Comandos
+
+| Comando | Parâmetros | Resposta |
+|---|---|---|
+| `info` | — | `chip`, `cores`, `arch` (`xtensa`/`riscv`), `idf`, `app`, `ver`, `built`, `elf_sha256`, `reset`, `reset_str`, `uptime_ms`, `tick_hz`, `heap_free`, `heap_min`, `heap_largest`, `net`, `write`, `samples_cap`, `bb` |
+| `tasks` | — | `total` (contador de tempo de execução), `tick`, `tasks[]` |
+| `samples` | `since: [seq0, seq1]` | `cores[]`: `first` (nº da 1ª amostra), `n`, `hex` (n × 24 dígitos) |
+| `read` | `addr`, `len` (≤ 1024) | `hex` |
+| `readm` | `items: [[addr, len], ...]` (≤ 64 itens, ≤ 4096 bytes no total) | `vals[]`: hex ou `null` se o endereço não puder ser lido |
+| `write` | `addr`, `hex` | — (só RAM de dados; desligável no menuconfig) |
+| `points` | — | `points[]`: `p` (id), `name`, `file`, `line`, `hits`, `en`, `paused` (nome da tarefa parada ou `null`) |
+| `point` | `p`, `en` | ativa/desativa o ponto |
+| `go` | `p` | solta a tarefa parada no ponto |
+| `blackbox` | — | `valid`, `reason`, `reason_str`, `uptime_ms`, `cores[]` (`seq`, `n`, `hex`), `names[]` (`[tcb, "nome"]`) |
+| `coredump` | — | `present`, `size`, `valid`, `task`, `pc`, `elf_sha256`; Xtensa: `cause`, `vaddr`, `bt[]`, `corrupted`; RISC-V: `mcause`, `mtval`, `ra`, `sp`, `stack` (hex) |
+| `coredump_erase` | — | — |
+| `restart` | — | reinicia o chip 300 ms depois de responder |
+
+### Tarefa (`tasks[]`)
+
+| Campo | Significado |
+|---|---|
+| `h` | handle (endereço do TCB) |
+| `name`, `state`, `prio`, `base` | nome, estado (0 rodando, 1 pronta, 2 bloqueada, 3 suspensa, 4 apagada), prioridade atual e base |
+| `aff` | núcleo fixo (-1 = qualquer) |
+| `on` | núcleo em que está rodando agora (-1 = não está) |
+| `stack` | menor sobra de pilha já registrada, em bytes |
+| `rt` | tempo de CPU acumulado (mesma unidade de `total`) |
+| `pc`, `ra` | onde está: amostra mais recente (se rodando) ou frame salvo na última troca de contexto |
+| `tf`, `tl`, `ta` | último `DBG_TRACE()`: arquivo, linha e há quantos ms |
+
+### Amostras
+
+Cada amostra são 3 palavras de 32 bits little-endian: `pc`, `ra` (endereço de retorno, 0 se
+desconhecido) e o TCB da tarefa. A página guarda `first + n` de cada núcleo e manda de volta no
+próximo `since`; se ela atrasar, o ESP devolve a partir da mais antiga que ainda tem.
+
+## Outras rotas HTTP
+
+| Rota | Conteúdo |
+|---|---|
+| `GET /` | a página |
+| `GET /coredump.bin` | o core dump cru da flash, para `esp-coredump info_corefile -t raw -c coredump.bin firmware.elf` |

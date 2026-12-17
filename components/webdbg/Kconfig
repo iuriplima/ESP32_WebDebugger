@@ -1,0 +1,65 @@
+menu "Web Debugger"
+
+    choice WEBDBG_WIFI_MODE
+        prompt "Modo do Wi-Fi"
+        default WEBDBG_WIFI_AP
+        help
+            Como o depurador fica acessivel pela rede.
+
+        config WEBDBG_WIFI_AP
+            bool "Ponto de acesso proprio (AP)"
+        config WEBDBG_WIFI_STA
+            bool "Conectar numa rede existente (STA)"
+        config WEBDBG_WIFI_NONE
+            bool "Nao iniciar o Wi-Fi (a aplicacao ja cuida disso)"
+    endchoice
+
+    config WEBDBG_AP_SSID
+        string "Nome da rede do AP (o fim do MAC e acrescentado)"
+        default "ESP-DEBUG"
+        depends on WEBDBG_WIFI_AP
+
+    config WEBDBG_AP_PASS
+        string "Senha do AP (8 caracteres ou mais; vazio = rede aberta)"
+        default "debug1234"
+        depends on WEBDBG_WIFI_AP
+
+    config WEBDBG_STA_SSID
+        string "Rede para conectar"
+        default ""
+        depends on WEBDBG_WIFI_STA
+
+    config WEBDBG_STA_PASS
+        string "Senha da rede"
+        default ""
+        depends on WEBDBG_WIFI_STA
+
+    config WEBDBG_ALLOW_WRITE
+        bool "Permitir alterar variaveis pela pagina"
+        default y
+        help
+            Com isto desligado a pagina so le a memoria.
+
+    config WEBDBG_SAMPLES
+        int "Amostras de PC guardadas por nucleo"
+        default 512
+        range 64 4096
+        help
+            Uma amostra por tick do FreeRTOS. Cada amostra ocupa 12 bytes de RAM por nucleo.
+
+    config WEBDBG_BLACKBOX_SAMPLES
+        int "Amostras guardadas na caixa-preta (memoria RTC, sobrevive ao reset)"
+        default 64
+        range 8 128
+
+    config WEBDBG_SERVER_CORE
+        int "Nucleo em que o servidor web roda"
+        default 0
+        range 0 1
+
+    config WEBDBG_MAX_TASKS
+        int "Numero maximo de tarefas acompanhadas"
+        default 32
+        range 8 64
+
+endmenu
