@@ -80,6 +80,8 @@ canvas.spark{vertical-align:middle}
 .cmenu{position:absolute;z-index:50;background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.25);padding:4px;display:flex;flex-direction:column;min-width:230px}
 .cmenu button{background:none;border:0;color:var(--fg);text-align:left;padding:7px 10px;border-radius:5px;cursor:pointer;font:inherit}
 .cmenu button:hover{background:var(--accbg)}
+.vtip{position:absolute;z-index:60;max-width:min(560px,90vw);background:var(--card);border:1px solid var(--line);border-radius:7px;padding:6px 9px;box-shadow:0 6px 20px rgba(0,0,0,.25);font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word;pointer-events:none}
+.vtip .ty{color:var(--mut)}
 .loc{color:var(--mut);font-size:12px;margin-left:4px}
 @media (max-width:640px){main{padding:10px}.grid{grid-template-columns:1fr}.hide-sm{display:none}.codegrid{grid-template-columns:1fr}}
 </style>
@@ -116,7 +118,7 @@ canvas.spark{vertical-align:middle}
     <div class="card" style="padding:0">
       <div class="row" style="padding:10px 14px 6px;margin:0">
         <b id="cname" class="mono"></b>
-        <span class="mut small">○ clique para parar quando uma tarefa chegar na linha · botão direito: executar até aqui · ◇ DBG_POINT · faixa azul = onde o processador passa mais tempo (3 s)</span>
+        <span class="mut small">○ clique para parar quando uma tarefa chegar na linha · botão direito: executar até aqui · mouse sobre uma variável mostra o valor · ◇ DBG_POINT · faixa azul = onde o processador passa mais tempo (3 s)</span>
         <label class="small" style="margin-left:auto" title="Quando uma tarefa parar num ponto, abre esta aba no arquivo e na linha"><input type="checkbox" id="autostop" checked> abrir o código quando uma tarefa parar</label>
       </div>
       <div id="cnote" class="small" style="padding:0 14px 8px"></div>
@@ -422,6 +424,106 @@ const Core = (() => {
     return { off: idx * sz, bytes: b };
   }
 
+  /* ---- tipos do DWARF (symbols.json "ty", ver tools/webdbg_dwarf.py) ----
+   * b [nome, tam, codif.]  p [alvo, tam]  q [qualif., alvo]  t [nome, alvo]  s/u [nome, tam, membros]
+   * a [elemento, dimensoes]  e [nome, tam, [[nome, valor]]]  f (funcao); alvo -1 = void */
+  function tyStrip(ty, i) {
+    for (let n = 0; i >= 0 && ty[i] && (ty[i][0] === 'q' || ty[i][0] === 't') && n < 32; n++) i = ty[i][2];
+    return i;
+  }
+  function typeName(ty, i, depth) {
+    const e = i >= 0 ? ty[i] : null;
+    if (!e) return 'void';
+    if ((depth || 0) > 6) return '…';
+    const d = (depth || 0) + 1;
+    switch (e[0]) {
+      case 'b': return e[1] === '_Bool' ? 'bool' : e[1];
+      case 'p': return typeName(ty, e[1], d) + '*';
+      case 'q': return e[1] === 'volatile' || e[1] === 'restrict' ? typeName(ty, e[2], d) : e[1] + ' ' + typeName(ty, e[2], d);
+      case 't': return e[1];
+      case 's': case 'u': return e[1] || (e[0] === 's' ? 'struct {…}' : 'union {…}');
+      case 'a': return typeName(ty, e[1], d) + e[2].map(n => '[' + (n || '') + ']').join('');
+      case 'e': return e[1] ? 'enum ' + e[1] : 'enum';
+      case 'f': return 'função';
+    }
+    return '?';
+  }
+  function typeSize(ty, i) {
+    const j = tyStrip(ty, i), e = j >= 0 ? ty[j] : null;
+    if (!e) return 0;
+    if (e[0] === 'a') return typeSize(ty, e[1]) * e[2].reduce((x, n) => x * (n || 0), 1);
+    if (e[0] === 'p') return e[2] || 4;
+    return e[0] === 'f' ? 0 : e[2] || 0;
+  }
+  function intAt(dv, off, size, signed) {
+    if (size === 1) return signed ? dv.getInt8(off) : dv.getUint8(off);
+    if (size === 2) return signed ? dv.getInt16(off, true) : dv.getUint16(off, true);
+    if (size === 4) return signed ? dv.getInt32(off, true) : dv.getUint32(off, true);
+    if (size === 8) return signed ? dv.getBigInt64(off, true) : dv.getBigUint64(off, true);
+    return 0;
+  }
+  const isCharType = e => e && e[0] === 'b' && e[2] === 1 && (e[3] === 6 || e[3] === 8 || /char/.test(e[1]));
+  function fmtChar(c) { return c >= 32 && c < 127 ? `${c} '${String.fromCharCode(c)}'` : String(c); }
+  function cString(b, off, n) {
+    let t = '';
+    for (let k = 0; k < n && off + k < b.length; k++) { const c = b[off + k]; if (!c) break; t += c >= 32 && c < 127 ? String.fromCharCode(c) : '·'; }
+    return JSON.stringify(t);
+  }
+  /* valor com o tipo do DWARF, a partir dos bytes (b) no deslocamento off */
+  function fmtTyped(ty, i, b, off, depth) {
+    off = off || 0; depth = depth || 0;
+    const j = tyStrip(ty, i), e = j >= 0 ? ty[j] : null;
+    if (!e) return '?';
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    const size = typeSize(ty, j);
+    if (e[0] !== 'a' && e[0] !== 's' && e[0] !== 'u' && off + size > b.length) return '…';
+    switch (e[0]) {
+      case 'b': {
+        const sz = e[2], enc = e[3];
+        if (enc === 4) return sz === 4 ? fmtNum(dv.getFloat32(off, true), 'f32') : sz === 8 ? fmtNum(dv.getFloat64(off, true), 'f64') : '?';
+        if (enc === 2) return intAt(dv, off, sz, false) ? 'true' : 'false';
+        const v = intAt(dv, off, sz, enc === 5 || enc === 6 || enc === 0x0D);
+        return isCharType(e) ? fmtChar(Number(v) & 255) : String(v);
+      }
+      case 'p': return '0x' + dv.getUint32(off, true).toString(16).padStart(8, '0');
+      case 'e': {
+        const v = intAt(dv, off, e[2] || 4, true);
+        const m = e[3].find(x => x[1] === v || x[1] === (v >>> 0));
+        return m ? `${m[0]} (${v})` : String(v);
+      }
+      case 's': case 'u': {
+        if (depth > 2) return '{…}';
+        const parts = [];
+        for (const m of e[3].slice(0, 16)) {
+          let v;
+          if (m.length > 3) {   /* campo de bits */
+            const bo = m[4], bs = m[3], byte = off + (bo >> 3);
+            let raw = 0;
+            for (let k = 0; k < 4 && byte + k < b.length; k++) raw += b[byte + k] * 2 ** (8 * k);
+            v = String(Math.floor(raw / 2 ** (bo & 7)) % 2 ** bs);
+          } else v = fmtTyped(ty, m[2], b, off + m[1], depth + 1);
+          parts.push((m[0] || '?') + ': ' + v);
+        }
+        return '{' + parts.join(', ') + (e[3].length > 16 ? ', …' : '') + '}';
+      }
+      case 'a': {
+        const el = e[1], es = typeSize(ty, el), ee = ty[tyStrip(ty, el)];
+        const n = e[2][0] || 0;
+        if (isCharType(ee)) return cString(b, off, n || b.length - off);
+        if (!es) return '[…]';
+        /* dimensoes extras: cada item e um vetor das dimensoes seguintes */
+        const sub = e[2].length > 1 ? { ty: ty.concat([['a', el, e[2].slice(1)]]) } : null;
+        const T = sub ? sub.ty : ty, it = sub ? T.length - 1 : el, isz = typeSize(T, it);
+        const cnt = Math.min(n || 16, 16, Math.floor((b.length - off) / (isz || 1)));
+        const parts = [];
+        for (let k = 0; k < cnt; k++) parts.push(fmtTyped(T, it, b, off + k * isz, depth + 1));
+        return '[' + parts.join(', ') + (n > cnt ? ', …' : '') + ']';
+      }
+      case 'f': return 'função';
+    }
+    return '?';
+  }
+
   /* endereco -> {f: indice do arquivo, l: linha}. rows = [end, arquivo, linha, ...] ordenado por end;
    * arquivo -1 = codigo de fora do projeto, -2 = fim de sequencia (endereco sem linha). */
   function makeLineMap(rows) {
@@ -479,7 +581,7 @@ const Core = (() => {
     return { html: out, inC: false };
   }
 
-  return { makeLineMap, declLine, hlLine, sha256hex, parseElf, demangle, makeSymbolizer, hexToBytes, bytesToHex, u32le, decodeSamples, TYPES, autoType, decodeValue, encodeValue };
+  return { makeLineMap, declLine, hlLine, sha256hex, parseElf, demangle, makeSymbolizer, hexToBytes, bytesToHex, u32le, decodeSamples, TYPES, autoType, decodeValue, encodeValue, tyStrip, typeName, typeSize, fmtTyped };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 /* ==CORE-FIM== */
@@ -583,7 +685,10 @@ function buildDbg(d) {
     if (e.inst && !d.bp) add(a, e.f, e.l);
   }
   if (d.bp) for (let i = 0; i + 2 < d.bp.length; i += 3) add(d.bp[i], d.bp[i + 1], d.bp[i + 2]);
-  return { files: d.files, lines, lineOf: Core.makeLineMap(d.rows), fe, lineSites, siteLine, siteIsRet: !!d.bp };
+  /* tipos do DWARF e globais por nome (pode haver "static" com o mesmo nome em arquivos diferentes) */
+  const gvByName = new Map();
+  for (const [n, a, t, f] of d.gv || []) { if (!gvByName.has(n)) gvByName.set(n, []); gvByName.get(n).push({ a, t, f }); }
+  return { files: d.files, lines, lineOf: Core.makeLineMap(d.rows), fe, lineSites, siteLine, siteIsRet: !!d.bp, ty: d.ty || [], gvByName, lv: d.lv || [] };
 }
 /* funcao e linha de um endereco de parada (site) */
 const siteFn = a => fnOf(St.dbg && St.dbg.siteIsRet ? a - 1 : a);
@@ -1286,6 +1391,60 @@ function updateCodeMarks() {
   }
   St.code.marked = marked;
 }
+/* ---- valor da variável ao passar o mouse no código ---- */
+let hoverT = 0;
+const vtip = document.createElement('div');
+vtip.className = 'vtip'; vtip.hidden = true;
+document.body.appendChild(vtip);
+function hideTip() { clearTimeout(hoverT); vtip.hidden = true; }
+/* palavra (identificador) sob o mouse, fora de comentário, texto e palavra-chave */
+function wordAt(x, y) {
+  let node, off;
+  if (document.caretRangeFromPoint) { const r = document.caretRangeFromPoint(x, y); if (!r) return null; node = r.startContainer; off = r.startOffset; }
+  else if (document.caretPositionFromPoint) { const p = document.caretPositionFromPoint(x, y); if (!p) return null; node = p.offsetNode; off = p.offset; }
+  if (!node || node.nodeType !== 3) return null;
+  const par = node.parentElement;
+  if (!par || !par.closest('#cview .tx') || par.closest('.tk-c,.tk-s,.tk-p,.tk-k,.tk-n')) return null;
+  const t = node.textContent;
+  let a = off, b = off;
+  while (a > 0 && /\w/.test(t[a - 1])) a--;
+  while (b < t.length && /\w/.test(t[b])) b++;
+  const w = t.slice(a, b);
+  if (!/^[A-Za-z_]\w*$/.test(w)) return null;
+  if (t[a - 1] === '.' || t.slice(a - 2, a) === '->') return null;   /* membro de struct, não variável */
+  return { w, line: +par.closest('.ln').children[1].textContent };
+}
+/* variável com esse nome visível no arquivo: global do DWARF (o "static" do próprio arquivo primeiro) ou só do .elf */
+function globalNamed(name, f) {
+  const l = St.dbg && St.dbg.gvByName.get(name);
+  if (l && l.length) { const g = l.find(x => x.f === f) || l[0]; return { a: g.a, t: g.t, s: Core.typeSize(St.dbg.ty, g.t) }; }
+  const o = St.elf && St.elf.objs.find(x => x.n === name);
+  return o ? { a: o.a, t: -1, s: o.s } : null;
+}
+function fmtVar(v, bytes) {
+  return v.t >= 0 ? Core.fmtTyped(St.dbg.ty, v.t, bytes) : Core.decodeValue(bytes, Core.autoType(v.s)).text;
+}
+async function showHover(cx, cy, px, py) {
+  const h = St.dbg && wordAt(cx, cy);
+  const v = h && (localNamed(h.w, St.code.f, h.line) || globalNamed(h.w, St.code.f));
+  if (!v) return hideTip();
+  let val;
+  if (v.text !== undefined) val = v.text;   /* local já avaliado na parada */
+  else {
+    try { const r = await rq('read', { addr: v.a, len: Math.max(1, Math.min(v.s || 4, 256)) }); val = fmtVar(v, Core.hexToBytes(r.hex)); }
+    catch (e) { val = 'não deu para ler: ' + e.message; }
+  }
+  const tn = v.t >= 0 ? Core.typeName(St.dbg.ty, v.t) : v.s + ' bytes';
+  vtip.innerHTML = `<b>${esc(h.w)}</b> <span class="ty">${esc(tn)}${v.where ? ' · ' + esc(v.where) : ''}</span>\n${esc(val)}`;
+  vtip.style.left = Math.min(px + 14, window.scrollX + document.documentElement.clientWidth - 300) + 'px';
+  vtip.style.top = (py + 16) + 'px';
+  vtip.hidden = false;
+}
+/* variáveis locais: entram com as paradas (ver localsOf) */
+function localNamed() { return null; }
+$('cview').addEventListener('mousemove', e => { clearTimeout(hoverT); hoverT = setTimeout(() => showHover(e.clientX, e.clientY, e.pageX, e.pageY), 300); });
+$('cview').addEventListener('mouseleave', hideTip);
+$('cview').addEventListener('scroll', hideTip);
 $('cview').oncontextmenu = e => { const ln = e.target.closest('.ln'); if (ln && St.dbg) lineMenu(e, ln); };
 $('cview').onclick = async e => {
   const ln = e.target.closest('.ln'); if (!ln) return;

@@ -180,7 +180,7 @@ e publicar o conteúdo de `demo/_site` no branch `gh-pages` do repositório.
 | Aba | Conteúdo |
 |---|---|
 | **Tarefas** | Cada tarefa do FreeRTOS: estado, núcleo, prioridade, CPU %, sobra de pilha, onde está agora, função em que passa mais tempo e o último `DBG_TRACE()`. O ⏸ pausa a tarefa no próximo ○ que ela executar |
-| **Código** | Os arquivos `.c`/`.cpp` do projeto, com realce. Clicar no ○ de uma linha liga um ponto de parada nela: a tarefa que chegar na linha fica parada antes de executá-la até clicar em Continuar (o resto segue rodando), e o topo da página mostra quem parou, onde e a pilha. Parada, a tarefa anda passo a passo como no VS Code: **Próxima linha** (F10), **Entrar** (F11), **Sair da função** (Shift+F11) e **Continuar** (F5); o botão direito numa linha tem **Executar até aqui**. Os ◇ são os `DBG_POINT`. Uma faixa azul mostra em que linhas o processador passa mais tempo |
+| **Código** | Os arquivos `.c`/`.cpp` do projeto, com realce. Clicar no ○ de uma linha liga um ponto de parada nela: a tarefa que chegar na linha fica parada antes de executá-la até clicar em Continuar (o resto segue rodando), e o topo da página mostra quem parou, onde e a pilha. Parada, a tarefa anda passo a passo como no VS Code: **Próxima linha** (F10), **Entrar** (F11), **Sair da função** (Shift+F11) e **Continuar** (F5); o botão direito numa linha tem **Executar até aqui**. Passar o mouse sobre uma variável global ou `static` mostra o valor atual, com o tipo dela (struct, vetor, texto, float...). Os ◇ são os `DBG_POINT`. Uma faixa azul mostra em que linhas o processador passa mais tempo |
 | **Onde está** | Por núcleo: o que está rodando agora, % por tarefa e as funções que mais aparecem. Avisa "parece preso" quando uma função ocupa 90%+ do núcleo por 2 s |
 | **Variáveis** | Procura variáveis globais e `static` pelo nome, mostra o valor ao vivo (com gráfico) e permite alterar. Tipos: inteiros, float, bool, texto, hex, vetores (`índice=valor` para alterar um item) |
 | **Pontos de parada** | Lista das linhas com ponto de parada e dos `DBG_POINT("nome")`, com passagens e situação |
@@ -213,8 +213,9 @@ sem os dados embutidos, o botão **Carregar .elf** traz os nomes à mão
 - **Caixa-preta:** as últimas 64 amostras de cada núcleo e os nomes das tarefas ficam numa área
   da memória RTC que não é zerada no reset.
 - **Dados de depuração:** `lib/webdbg/tools/webdbg_symbols.py` lê do `.elf` a tabela de símbolos e,
-  do DWARF, a tabela de linhas e as opções de compilação de cada arquivo. O ESP32 serve isso em
-  `/symbols.json`.
+  do DWARF, a tabela de linhas, as opções de compilação de cada arquivo e
+  (`lib/webdbg/tools/webdbg_dwarf.py`) os tipos, as variáveis globais e as locais de cada função, com
+  onde ficam. O ESP32 serve isso em `/symbols.json`.
 - **Página:** um único arquivo (`lib/webdbg/web/index.html`, sem internet, sem bibliotecas
   externas) embutido no firmware. Ela conversa com o ESP32 por websocket; o protocolo está em
   [docs/protocolo.md](docs/protocolo.md).

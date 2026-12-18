@@ -6,10 +6,12 @@
 # Os dados vao DEPOIS do fim da imagem (o bootloader le so ate o fim descrito no cabecalho e ignora o
 # resto), entao o .elf e os enderecos nao mudam. Formato: "WDBGSYM1" + tamanho (u32) + crc32 (u32) +
 # JSON compactado com gzip, servido pelo ESP32 em /symbols.json:
-#   {"v":2, "sha":<sha256 do .elf>, "arch":..,
+#   {"v":4, "sha":<sha256 do .elf>, "arch":..,
 #    "f":[[nome,end,tam]], "o":[[nome,end,tam,static,secao]],
 #    "files":[caminho relativo ao projeto], "src":[texto de cada arquivo],
-#    "rows":[end,arquivo,linha, ...]}   (arquivo -1 = fora do projeto, -2 = fim de sequencia)
+#    "rows":[end,arquivo,linha, ...],   (arquivo -1 = fora do projeto, -2 = fim de sequencia)
+#    "fe":[...], "bp":[end,arquivo,linha, ...]   (entradas de funcao e enderecos de parada por linha)
+#    "ty", "gv", "lv": tipos, globais e locais do DWARF (ver webdbg_dwarf.py)}
 #
 # Teste fora do PlatformIO:  python webdbg_symbols.py <firmware.elf> <pasta do projeto>
 import bisect
@@ -433,10 +435,20 @@ def build_doc(elf_bytes, project_dir):
                 else:
                     bp += (site, first_at[addr][0], first_at[addr][1])
 
+    # Tipos, globais e locais com onde ficam (webdbg_dwarf.py): valores com o tipo certo na pagina.
+    try:
+        import webdbg_dwarf
+        extra = webdbg_dwarf.collect(elf, in_project, lambda p: findex.get(os.path.normpath(p), -1))
+    except Exception as e:   # DWARF inesperado: a pagina segue sem tipos e sem locais
+        print("webdbg: aviso: nao li os tipos do DWARF (%s)" % e)
+        extra = {"ty": [], "gv": [], "lv": []}
+
     rel = [os.path.relpath(f, project_dir).replace("\\", "/") for f in files]
     arch = {94: "xtensa", 243: "riscv"}.get(elf.machine, "m%d" % elf.machine)
-    return {"v": 3, "sha": hashlib.sha256(elf_bytes).hexdigest(), "arch": arch, "f": funcs, "o": objs,
+    doc = {"v": 4, "sha": hashlib.sha256(elf_bytes).hexdigest(), "arch": arch, "f": funcs, "o": objs,
             "files": rel, "src": src, "rows": flat, "fe": fe, "bp": bp}
+    doc.update(extra)
+    return doc
 
 
 # ------------------------------------------------------------------------------------- firmware.bin
