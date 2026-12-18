@@ -82,6 +82,9 @@ canvas.spark{vertical-align:middle}
 .cmenu button:hover{background:var(--accbg)}
 .vtip{position:absolute;z-index:60;max-width:min(560px,90vw);background:var(--card);border:1px solid var(--line);border-radius:7px;padding:6px 9px;box-shadow:0 6px 20px rgba(0,0,0,.25);font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word;pointer-events:none}
 .vtip .ty{color:var(--mut)}
+.g.lp{color:#a855f7}
+.lplist{max-height:280px;overflow:auto}
+.lplist>div{padding:2px 0;border-bottom:1px solid var(--line)}
 .loc{color:var(--mut);font-size:12px;margin-left:4px}
 @media (max-width:640px){main{padding:10px}.grid{grid-template-columns:1fr}.hide-sm{display:none}.codegrid{grid-template-columns:1fr}}
 </style>
@@ -118,12 +121,20 @@ canvas.spark{vertical-align:middle}
     <div class="card" style="padding:0">
       <div class="row" style="padding:10px 14px 6px;margin:0">
         <b id="cname" class="mono"></b>
-        <span class="mut small">○ clique para parar quando uma tarefa chegar na linha · botão direito: executar até aqui · mouse sobre uma variável mostra o valor · ◇ DBG_POINT · faixa azul = onde o processador passa mais tempo (3 s)</span>
+        <span class="mut small">○ clique para parar quando uma tarefa chegar na linha · botão direito: executar até aqui · mouse sobre uma variável mostra o valor · ◉ ponto de log · ◇ DBG_POINT · faixa azul = onde o processador passa mais tempo (3 s)</span>
         <label class="small" style="margin-left:auto" title="Quando uma tarefa parar num ponto, abre esta aba no arquivo e na linha"><input type="checkbox" id="autostop" checked> abrir o código quando uma tarefa parar</label>
       </div>
       <div id="cnote" class="small" style="padding:0 14px 8px"></div>
       <div id="cview" class="code"></div>
     </div>
+  </div>
+  <div class="card" id="lpcard" hidden>
+    <div class="row" style="margin:0 0 6px">
+      <h3 style="margin:0">Pontos de log</h3>
+      <span class="mut small">◉ a tarefa passa sem parar; cada passagem registra a hora, a tarefa e as variáveis escolhidas (mais recente em cima)</span>
+      <button class="b small" id="lpclear" style="margin-left:auto">Limpar</button>
+    </div>
+    <div id="lplist" class="mono small lplist"></div>
   </div>
 </section>
 
@@ -739,7 +750,7 @@ const St = {
   taskName: new Map(), tasksPrev: null, cpu: new Map(),
   seq: [0, 0], samples: [[], []], lost: 0,
   tab: 'tasks',
-  dbg: null, fbp: new Set(), points: [], stops: [], steps: [], curStop: -1, stopKeys: new Set(), locals: new Map(), code: { f: -1, rows: [], marked: [] }
+  dbg: null, fbp: new Set(), points: [], stops: [], steps: [], curStop: -1, stopKeys: new Set(), locals: new Map(), lp: new Map(), log: [], logNext: 0, logLost: 0, code: { f: -1, rows: [], marked: [] }
 };
 const MAXS = 10000;   /* amostras guardadas por nucleo (10 s a 1 kHz) */
 
@@ -903,7 +914,7 @@ async function loadEmbeddedSymbols() {
   if (!St.dbg) St.symNoCode = devKey();
   St.lineCache = new Map();
   St.code = { f: -1, rows: [], marked: [] };
-  loadFbp(); syncFbp(); renderFileList();
+  loadFbp(); syncFbp(); loadLp(); syncLp(); renderFileList(); renderLog();
   if (St.tab === 'code') {
     /* se ja havia tarefa parada (o codigo chegou depois do aviso), vai direto para a linha dela */
     const s = St.stops[0], p = St.points.find(q => q.paused);
@@ -1179,6 +1190,70 @@ $('vaddbtn').onclick = () => {
   addWatch(hex8(a), a, s);
 };
 
+/* ---------------------------------------------------------------- pontos de log */
+/* St.lp: linha "f:l" -> nomes das variáveis. Guardados como "arquivo:linha" (como os pontos de parada). */
+const lpKey = () => 'webdbg.lp.' + (St.info ? St.info.app : 'x');
+function loadLp() {
+  St.lp = new Map();
+  if (!St.dbg) return;
+  const o = LS.get(lpKey(), {});
+  for (const s in o) {
+    const i = s.lastIndexOf(':'), f = St.dbg.files.indexOf(s.slice(0, i)), k = f + ':' + s.slice(i + 1);
+    if (f >= 0 && St.dbg.lineSites.has(k) && Array.isArray(o[s])) St.lp.set(k, o[s]);
+  }
+}
+function saveLp() { const o = {}; for (const [k, v] of St.lp) { const [f, l] = k.split(':'); o[St.dbg.files[f] + ':' + l] = v; } LS.set(lpKey(), o); }
+function lpVars(k) { const f = +k.split(':')[0]; return (St.lp.get(k) || []).map(n => ({ n, g: globalNamed(n, f) })); }
+function lpItems() {
+  const out = [];
+  for (const k of St.lp.keys()) {
+    const v = lpVars(k).filter(x => x.g).map(x => [x.g.a, x.g.s]);
+    for (const a of St.dbg.lineSites.get(k) || []) out.push({ a, v });
+  }
+  return out;
+}
+async function syncLp() { if (!St.dbg) return; try { await rq('lp', { set: lpItems() }); } catch (e) { alert('Pontos de log: ' + e.message); } }
+function editLp(k) {
+  const ans = prompt('Ponto de log: a cada passagem grava a hora e a tarefa, sem parar.\nVariáveis globais ou static para registrar junto (até 4, separadas por vírgula; pode deixar vazio):', (St.lp.get(k) || []).join(', '));
+  if (ans === null) return;
+  const f = +k.split(':')[0], names = ans.split(/[\s,;]+/).filter(Boolean).slice(0, 4);
+  const bad = names.filter(n => { const g = globalNamed(n, f); return !g || !(g.s > 0 && g.s <= 8); });
+  if (bad.length) return alert('Não dá para registrar: ' + bad.join(', ') + '\n(só variáveis globais ou static de até 8 bytes; de um vetor ou struct, use outra variável)');
+  const sites = [...St.lp.keys()].filter(x => x !== k).concat([k]).reduce((t, x) => t + (St.dbg.lineSites.get(x) || []).length, 0);
+  if (sites > 16) return alert('Pontos de log demais ao mesmo tempo: tire algum antes.');
+  St.lp.set(k, names); saveLp(); syncLp(); updateCodeMarks(); renderLog();
+  if (St.tab === 'points') renderPointsTable();
+}
+function removeLp(k) { St.lp.delete(k); saveLp(); syncLp(); updateCodeMarks(); renderLog(); if (St.tab === 'points') renderPointsTable(); }
+async function pollLog() {
+  if (!St.dbg || (!St.lp.size && !St.log.length)) return;
+  const r = await rq('lplog', { since: St.logNext });
+  if (St.lp.size && r.n === 0) syncLp();   /* o ESP reiniciou e perdeu os pontos */
+  St.logLost += r.lost;
+  for (const [seq, site, task, tick, hx] of r.recs) St.log.push({ seq, site, task, tick, hx });
+  if (St.log.length > 400) St.log.splice(0, St.log.length - 400);
+  St.logNext = r.next;
+  if (r.recs.length || r.lost) renderLog();
+}
+function fmtTick(ms) {
+  const s = Math.floor(ms / 1000), m = Math.floor(s / 60);
+  return (m ? m + ':' + String(s % 60).padStart(2, '0') : s) + '.' + String(ms % 1000).padStart(3, '0') + 's';
+}
+function renderLog() {
+  $('lpcard').hidden = !St.lp.size && !St.log.length;
+  if ($('lpcard').hidden || !St.dbg) return;
+  let h = St.logLost ? `<div class="warn">${St.logLost} passagem(ns) perdida(s): foram rápidas demais para a página buscar (o ESP guarda as últimas 128)</div>` : '';
+  for (const r of St.log.slice(-200).reverse()) {
+    const loc = siteLoc(r.site), k = loc && loc.f + ':' + loc.l, b = Core.hexToBytes(r.hx);
+    let off = 0;
+    const vals = (k ? lpVars(k) : []).filter(x => x.g).map(x => { const s = b.slice(off, off + x.g.s); off += x.g.s; return x.n + ' = ' + (s.length === x.g.s ? fmtVar(x.g, s) : '?'); });
+    const where = loc ? `<a href="#" class="loc" data-goto="${loc.f}:${loc.l}">${esc(baseName(St.dbg.files[loc.f]))}:${loc.l}</a>` : hex8(r.site);
+    h += `<div><span class="mut">${fmtTick(r.tick)}</span> ${r.task ? esc(taskName(r.task)) : '<i>interrupção</i>'} ${where} ${esc(vals.join(', '))}</div>`;
+  }
+  $('lplist').innerHTML = h || '<div class="mut">nenhuma passagem ainda</div>';
+}
+$('lpclear').onclick = () => { St.log = []; St.logLost = 0; renderLog(); };
+
 /* ---------------------------------------------------------------- pontos de parada */
 /* roda sempre: a faixa "tarefa parada" aparece em qualquer aba */
 async function pollPoints() {
@@ -1200,6 +1275,14 @@ function renderPointsTable() {
     for (const k of St.fbp) {
       const [f, l] = k.split(':').map(Number), sites = St.dbg.lineSites.get(k) || [];
       h += `<tr><td><b>${esc(sites.length ? siteFn(sites[0]) : '')}</b></td><td class="mono small"><a href="#" data-goto="${f}:${l}">${esc(baseName(St.dbg.files[f]))}:${l}</a></td><td></td><td><input type="checkbox" class="fen" data-k="${k}" checked></td><td></td></tr>`;
+    }
+  }
+  if (St.lp.size && St.dbg) {
+    h += '<tr><th colspan="5">Pontos de log (registram sem parar)</th></tr>';
+    for (const [k, names] of St.lp) {
+      const [f, l] = k.split(':').map(Number), sites = new Set(St.dbg.lineSites.get(k) || []);
+      const n = St.log.filter(r => sites.has(r.site)).length;
+      h += `<tr><td><b>◉ ${esc(names.join(', ') || '(só a passagem)')}</b></td><td class="mono small"><a href="#" data-goto="${f}:${l}">${esc(baseName(St.dbg.files[f]))}:${l}</a></td><td class="n" title="passagens recebidas por esta página">${n}</td><td></td><td><button class="b small lpdel" data-k="${k}">Tirar</button></td></tr>`;
     }
   }
   h += '<tr><th>DBG_POINT</th><th>Arquivo:linha</th><th class="n">Passagens</th><th>Ativo</th><th>Situação</th></tr>';
@@ -1354,6 +1437,8 @@ function lineMenu(e, ln) {
   const s = St.stops.find(x => x.i === St.curStop) || St.stops[0];
   if (k && s && s.canstep) items.push([`▶ Executar até aqui <span class="mut">(tarefa ${esc(s.task)})</span>`, () => runTo(s, k)]);
   if (k) items.push([St.fbp.has(k) ? '○ Tirar o ponto de parada' : '● Pôr ponto de parada', () => toggleFbp(k)]);
+  if (k && St.lp.has(k)) items.push(['◉ Editar o ponto de log…', () => editLp(k)], ['Tirar o ponto de log', () => removeLp(k)]);
+  else if (k) items.push(['◉ Ponto de log aqui… <span class="mut">(registra sem parar)</span>', () => editLp(k)]);
   if (!items.length) return;   /* linha sem ○: fica o menu do navegador */
   e.preventDefault(); closeMenu();
   const m = document.createElement('div');
@@ -1416,6 +1501,7 @@ $('tpoints').onchange = async e => {
   if (e.target.classList.contains('pen')) { await rq('point', { p: +e.target.dataset.p, en: e.target.checked }).catch(err => alert(err.message)); pollPoints(); }
   if (e.target.classList.contains('fen')) { toggleFbp(e.target.dataset.k); renderPointsTable(); }
 };
+$('tpoints').addEventListener('click', e => { if (e.target.classList.contains('lpdel')) removeLp(e.target.dataset.k); });
 $('tpoints').onclick = async e => { if (e.target.classList.contains('pgo')) { await rq('go', { p: +e.target.dataset.p }).catch(err => alert(err.message)); pollPoints(); } };
 /* qualquer "arquivo:linha" clicavel abre a aba Codigo nessa linha */
 document.addEventListener('click', e => {
@@ -1514,10 +1600,10 @@ function updateCodeMarks() {
   for (const k of St.dbg.lineSites.keys()) {
     if (!k.startsWith(pre)) continue;
     const el = rows[+k.slice(pre.length) - 1]; if (!el) continue;
-    const g = el.firstChild, on = St.fbp.has(k);
+    const g = el.firstChild, on = St.fbp.has(k), lp = St.lp.has(k);
     delete g.dataset.n;
-    g.className = 'g can'; g.textContent = on ? '●' : '○'; g.dataset.k = k;
-    g.title = `clique para ${on ? 'tirar' : 'pôr'} o ponto de parada (${St.dbg.lineSites.get(k).map(siteFn).filter((v, i, a) => a.indexOf(v) === i).join(', ')})`;
+    g.className = 'g can' + (lp && !on ? ' lp' : ''); g.textContent = on ? '●' : lp ? '◉' : '○'; g.dataset.k = k;
+    g.title = `${lp ? 'ponto de log' + (St.lp.get(k).length ? ' (' + St.lp.get(k).join(', ') + ')' : '') + ' · ' : ''}clique para ${on ? 'tirar' : 'pôr'} o ponto de parada (${St.dbg.lineSites.get(k).map(siteFn).filter((v, i, a) => a.indexOf(v) === i).join(', ')})`;
     if (on) el.classList.add('bp');
     marked.push(el);
   }
@@ -1722,6 +1808,7 @@ loop(pollSamples, 200);
 loop(pollTasks, 1000);
 loop(pollWatches, 250);
 loop(pollPoints, 700);
+loop(pollLog, 500);
 setInterval(() => { if (St.tab === 'code') updateCodeMarks(); }, 1000);
 loop(async () => { if (St.tab === 'mem' && $('mauto').checked) await readMem(); }, 500);
 setInterval(() => { if (St.tab === 'where' && !$('freeze').checked) renderWhere(); }, 500);

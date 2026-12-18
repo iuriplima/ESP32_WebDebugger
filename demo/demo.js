@@ -5,7 +5,8 @@
  * passa a conversar com este simulador em vez do websocket do ESP32. Os nomes, o codigo e os enderecos
  * sao os reais da demonstracao (symbols.json gerado do firmware.elf da demo); o comportamento das
  * tarefas e das variaveis e imitado aqui: contador, sensor, trabalho, loop do Arduino, ponto de parada
- * DBG_POINT no sensor, pontos de parada por linha, passo a passo, pausar e executar ate aqui, variaveis locais, travamento (g_demo_modo = 1) e falha (= 2).
+ * DBG_POINT no sensor, pontos de parada por linha, passo a passo, pausar e executar ate aqui, variaveis locais,
+ * pontos de log, travamento (g_demo_modo = 1) e falha (= 2).
  */
 (function () {
   'use strict';
@@ -20,6 +21,7 @@
   let seq = [0, 0], lastT = [0, 0];
   let stuckSince = -1;
   let fbp = [], stops = [], nextHit = {}, walking = [], stopSeq = 0;
+  let lps = [], lpLast = {}, logRecs = [], logSeq = 0;   /* pontos de log e os registros (circular, 128) */
   const SITEINFO = new Map(), LINESITE = new Map(), FNLINES = {}, FNTXT = {};   /* endereco <-> funcao e linha */
   const point = { p: 0x3ffc8000, name: 'sensor: depois da leitura', file: 'demo.c', path: 'src/demo.c', line: 64, hits: 0, en: false, paused: null, lastT: 0 };
   const lines = {};
@@ -109,7 +111,7 @@
     resetReason = reason;
     boot = Date.now();
     seq = [0, 0]; lastT = [0, 0];
-    stuckSince = -1; fbp = []; stops = []; nextHit = {}; walking = [];
+    stuckSince = -1; fbp = []; stops = []; nextHit = {}; walking = []; lps = []; logRecs = []; logSeq = 0;
     point.hits = 0; point.paused = null; point.lastT = 0;
     initMem();
   }
@@ -198,6 +200,19 @@
       walking = walking.filter(x => x !== w);
       const site = LINESITE.get(tg.fn + ':' + tg.l);
       if (site) makeStop(site, w.task, [site, ...(SITES.get(site) ? SITES.get(site).bt : [])], w.mode);
+    }
+    /* pontos de log: cada passagem da tarefa pela linha vira um registro, sem parar */
+    for (const lp of lps) {
+      const r = SITES.get(lp.a);
+      if (!r || paused(H[r.task]) || !r.when(m, t)) { lpLast[lp.a] = t; continue; }
+      if (lpLast[lp.a] === undefined) lpLast[lp.a] = t;
+      const last = lpLast[lp.a], n = Math.min(20, Math.floor((t - last) / r.every));
+      if (n <= 0) continue;
+      lpLast[lp.a] = last + n * r.every;
+      for (let k = n - 1; k >= 0; k--) {
+        logRecs.push([logSeq++, lp.a, H[r.task], Math.round(t - k * r.every), lp.v.map(([ad, sz]) => readHex(ad, sz)).join('')]);
+      }
+      if (logRecs.length > 128) logRecs.splice(0, logRecs.length - 128);
     }
     /* pontos de parada por linha: cada endereco ligado tem uma regra (tarefa, de quanto em quanto tempo) */
     for (const a of fbp) {
@@ -306,6 +321,20 @@
         return {};
       }
       case 'fstepx': walking = walking.filter(w => a.h && w.h !== a.h); return {};
+      case 'lp': {
+        const set = (a.set || []).slice(0, 16);
+        for (const x of set) for (const [ad, sz] of x.v || []) if (!objAt(ad, sz) || sz > 8) throw new Error('variavel fora da RAM interna ou grande demais (ate 8 bytes, 32 no total)');
+        lps = set; lpLast = {};
+        return { n: lps.length, max: 16 };
+      }
+      case 'lplog': {
+        const first = logSeq - logRecs.length;
+        let since = a.since || 0;
+        if (since > logSeq) since = first;
+        const lost = since < first ? first - since : 0;
+        const recs = logRecs.filter(r => r[0] >= since).slice(0, 48);
+        return { n: lps.length, next: recs.length ? recs[recs.length - 1][0] + 1 : Math.max(since, first), lost, now: up(), recs };
+      }
       case 'fpause': {
         const task = Object.keys(H).find(n => H[n] === a.h);
         if (!task || paused(a.h) || walking.some(w => w.h === a.h)) throw new Error('a tarefa ja esta parada ou andando');
@@ -393,7 +422,7 @@
     note.className = 'alert';
     note.style.cssText = 'background:var(--accbg);border-color:var(--acc)';
     note.innerHTML = '<b>Demonstração</b> com um ESP32 simulado no navegador (nomes, código e endereços reais da demo). ' +
-      'Experimente: na aba <b>Tarefas</b>, pause a <code>trabalho</code> no ⏸; na aba <b>Código</b>, clique no ○ de qualquer linha e, com a tarefa parada, ande com <b>Próxima linha</b> (F10), <b>Entrar</b> (F11) e <b>Sair</b> (Shift+F11), ou clique com o botão direito numa linha: <b>Executar até aqui</b>; na aba <b>Variáveis</b>, procure ' +
+      'Experimente: na aba <b>Tarefas</b>, pause a <code>trabalho</code> no ⏸; na aba <b>Código</b>, clique no ○ de qualquer linha e, com a tarefa parada, ande com <b>Próxima linha</b> (F10), <b>Entrar</b> (F11) e <b>Sair</b> (Shift+F11), ou clique com o botão direito numa linha: <b>Executar até aqui</b> ou <b>Ponto de log</b> (registra sem parar; experimente na linha do <code>g_contador++</code> com <code>g_contador</code>); na aba <b>Variáveis</b>, procure ' +
       '<code>g_demo_modo</code> e mude para <b>1</b> (a tarefa trava e, 5 s depois, o "watchdog" reinicia) ou <b>2</b> (falha com core dump). ' +
       'Para usar de verdade, ponha a biblioteca no seu projeto: <a href="https://github.com/iuriplima/ESP32_WebDebugger#como-colocar-no-seu-projeto">como fazer</a>.';
     main.insertBefore(note, main.firstChild);

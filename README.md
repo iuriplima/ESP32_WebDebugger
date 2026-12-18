@@ -180,10 +180,10 @@ e publicar o conteúdo de `demo/_site` no branch `gh-pages` do repositório.
 | Aba | Conteúdo |
 |---|---|
 | **Tarefas** | Cada tarefa do FreeRTOS: estado, núcleo, prioridade, CPU %, sobra de pilha, onde está agora, função em que passa mais tempo e o último `DBG_TRACE()`. O ⏸ pausa a tarefa no próximo ○ que ela executar |
-| **Código** | Os arquivos `.c`/`.cpp` do projeto, com realce. Clicar no ○ de uma linha liga um ponto de parada nela: a tarefa que chegar na linha fica parada antes de executá-la até clicar em Continuar (o resto segue rodando), e o topo da página mostra quem parou, onde, a pilha e os parâmetros e variáveis locais da função parada. Parada, a tarefa anda passo a passo como no VS Code: **Próxima linha** (F10), **Entrar** (F11), **Sair da função** (Shift+F11) e **Continuar** (F5); o botão direito numa linha tem **Executar até aqui**. Passar o mouse sobre uma variável global, `static` ou local da tarefa parada mostra o valor atual, com o tipo dela (struct, vetor, texto, float...). Os ◇ são os `DBG_POINT`. Uma faixa azul mostra em que linhas o processador passa mais tempo |
+| **Código** | Os arquivos `.c`/`.cpp` do projeto, com realce. Clicar no ○ de uma linha liga um ponto de parada nela: a tarefa que chegar na linha fica parada antes de executá-la até clicar em Continuar (o resto segue rodando), e o topo da página mostra quem parou, onde, a pilha e os parâmetros e variáveis locais da função parada. Parada, a tarefa anda passo a passo como no VS Code: **Próxima linha** (F10), **Entrar** (F11), **Sair da função** (Shift+F11) e **Continuar** (F5); o botão direito numa linha tem **Executar até aqui**. Passar o mouse sobre uma variável global, `static` ou local da tarefa parada mostra o valor atual, com o tipo dela (struct, vetor, texto, float...). Pelo mesmo menu, **Ponto de log** (◉): a tarefa passa sem parar e cada passagem aparece num log ao vivo, com a hora, a tarefa e até 4 variáveis escolhidas. Os ◇ são os `DBG_POINT`. Uma faixa azul mostra em que linhas o processador passa mais tempo |
 | **Onde está** | Por núcleo: o que está rodando agora, % por tarefa e as funções que mais aparecem. Avisa "parece preso" quando uma função ocupa 90%+ do núcleo por 2 s |
 | **Variáveis** | Procura variáveis globais e `static` pelo nome, mostra o valor ao vivo (com gráfico) e permite alterar. Tipos: inteiros, float, bool, texto, hex, vetores (`índice=valor` para alterar um item) |
-| **Pontos de parada** | Lista das linhas com ponto de parada e dos `DBG_POINT("nome")`, com passagens e situação |
+| **Pontos de parada** | Lista das linhas com ponto de parada, dos pontos de log e dos `DBG_POINT("nome")`, com passagens e situação |
 | **Caixa-preta e core dump** | As últimas amostras de cada núcleo antes do último reset (sobrevivem ao reset na memória RTC), e o core dump da flash com a pilha de chamadas. Dá para baixar o core dump |
 | **Memória** | Leitura de qualquer endereço de RAM ou flash de dados, por endereço ou nome de variável |
 
@@ -210,6 +210,9 @@ sem os dados embutidos, o botão **Carregar .elf** traz os nomes à mão
   (a mesma função, ou quem chamou depois do retorno), pulando o que as funções chamadas fazem;
   "Sair" só com a pilha acima. As outras tarefas seguem rodando. "Pausar" (aba Tarefas) e "Executar
   até aqui" usam o mesmo mecanismo: param no próximo bloco, ou só num dos blocos da linha escolhida.
+- **Pontos de log:** no mesmo gancho de bloco; se o endereço é de um ponto de log, o ESP32 copia as
+  variáveis escolhidas e grava hora e tarefa num buffer circular de 128 registros (vale também em
+  interrupção), e a página busca os novos a cada meio segundo.
 - **Variáveis locais:** na parada, o ESP32 guarda os registradores da função parada (Xtensa:
   força as janelas de registradores para a pilha e lê `a0`..`a7`; RISC-V: o gancho em assembly salva
   `s0`..`s11`). A página avalia onde o DWARF diz que cada variável está naquele endereço (registrador,
@@ -231,6 +234,9 @@ sem os dados embutidos, o botão **Carregar .elf** traz os nomes à mão
   No máximo 32 endereços ligados ao mesmo tempo (uma linha pode ter mais de um). Bibliotecas
   baixadas (`.pio/libdeps`) e o framework ficam sem os ganchos. Não ponha ponto em código que roda
   com interrupções desligadas ou dentro de seção crítica.
+- **Pontos de log:** até 16 endereços; as variáveis registradas são globais ou `static` na RAM interna,
+  de até 8 bytes cada (32 no total). Se uma linha passar muito rápido, os registros mais antigos
+  são sobrescritos antes da página buscar (ela avisa quantos perdeu). Gastam uns 7 kB de RAM.
 - **Variáveis locais:** só da função onde a tarefa parou (não dos níveis de cima da pilha). Com a
   otimização `-Os`, parte delas o compilador tira do ponto ou deixa num registrador que a chamada do
   gancho usa; aparecem como "otimizada" ou "sem valor aqui", como no GDB. Para ver quase todas,

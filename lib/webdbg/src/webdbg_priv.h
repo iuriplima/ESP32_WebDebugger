@@ -128,6 +128,29 @@ bool webdbg_task_pause(void *task);         /* tarefa rodando para no proximo bl
 const webdbg_step_t *webdbg_steps(void);    /* WEBDBG_MAX_STOPS posicoes */
 void webdbg_step_cancel(void *task);        /* desiste do passo e deixa a tarefa seguir; NULL = todas */
 
+/* pontos de log: passar pelo bloco grava um registro (hora, tarefa, ate 4 variaveis), sem parar */
+#define WEBDBG_MAX_LP    16   /* enderecos com ponto de log */
+#define WEBDBG_LP_VARS   4    /* variaveis por ponto */
+#define WEBDBG_LP_BYTES  32   /* bytes de variaveis por registro */
+#ifndef WEBDBG_LOG_N
+#define WEBDBG_LOG_N     128  /* registros guardados (circular) */
+#endif
+typedef struct {
+    uint32_t site;
+    uint8_t nv;
+    uint32_t addr[WEBDBG_LP_VARS];
+    uint8_t size[WEBDBG_LP_VARS];
+} webdbg_lp_t;
+typedef struct {
+    uint32_t seq, site, task, tick;   /* task 0 = numa interrupcao */
+    uint8_t len;
+    uint8_t data[WEBDBG_LP_BYTES];
+} webdbg_logrec_t;
+int webdbg_lp_set(const webdbg_lp_t *lp, int n);
+int webdbg_lp_count(void);
+/* copia os registros de numero >= since (no maximo max); *next = proximo numero, *lost = perdidos */
+int webdbg_log_copy(uint32_t since, webdbg_logrec_t *out, int max, uint32_t *next, uint32_t *lost);
+
 /* ---- webdbg_wifi.cpp ------------------------------------------------------------------------------ */
 /* modo: 0 AP proprio, 1 STA, 2 Wi-Fi do projeto (ver WEBDBG_WIFI_MODE) */
 esp_err_t webdbg_wifi_start(int mode);

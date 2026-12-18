@@ -532,6 +532,64 @@ static void cmd_fbp(int id, const cJSON *rq, sb_t *o)
     sb_printf(o, "{\"id\":%d,\"ok\":true,\"n\":%d,\"max\":%d}", id, n, WEBDBG_MAX_FBP);
 }
 
+/* {"cmd":"lp","set":[{"a":end,"v":[[end,bytes],...]},...]}: troca os pontos de log. So variaveis na
+ * DRAM (o gancho le dentro de interrupcao e com a flash desligada). */
+static void cmd_lp(int id, const cJSON *rq, sb_t *o)
+{
+    const cJSON *set = cJSON_GetObjectItemCaseSensitive(rq, "set"), *it;
+    static webdbg_lp_t lp[WEBDBG_MAX_LP];
+    int n = 0;
+    cJSON_ArrayForEach(it, set) {
+        if (n >= WEBDBG_MAX_LP) {
+            break;
+        }
+        webdbg_lp_t *p = &lp[n];
+        memset(p, 0, sizeof(*p));
+        p->site = (uint32_t)jnum(it, "a", 0);
+        int bytes = 0;
+        const cJSON *v, *vs = cJSON_GetObjectItemCaseSensitive(it, "v");
+        cJSON_ArrayForEach(v, vs) {
+            const cJSON *a = cJSON_GetArrayItem(v, 0), *z = cJSON_GetArrayItem(v, 1);
+            if (!cJSON_IsNumber(a) || !cJSON_IsNumber(z) || p->nv >= WEBDBG_LP_VARS) {
+                continue;
+            }
+            uint32_t addr = (uint32_t)a->valuedouble, size = (uint32_t)z->valuedouble;
+            if (!size || size > 8 || bytes + size > WEBDBG_LP_BYTES || !esp_ptr_in_dram((void *)addr) ||
+                !esp_ptr_in_dram((void *)(addr + size - 1))) {
+                reply_err(o, id, "variavel fora da RAM interna ou grande demais (ate 8 bytes, 32 no total)");
+                return;
+            }
+            p->addr[p->nv] = addr;
+            p->size[p->nv++] = (uint8_t)size;
+            bytes += size;
+        }
+        if (p->site) {
+            n++;
+        }
+    }
+    n = webdbg_lp_set(lp, n);
+    sb_printf(o, "{\"id\":%d,\"ok\":true,\"n\":%d,\"max\":%d}", id, n, WEBDBG_MAX_LP);
+}
+
+/* {"cmd":"lplog","since":numero}: registros dos pontos de log desde esse numero */
+static void cmd_lplog(int id, const cJSON *rq, sb_t *o)
+{
+    static webdbg_logrec_t recs[48];
+    uint32_t next, lost;
+    int n = webdbg_log_copy((uint32_t)jnum(rq, "since", 0), recs, 48, &next, &lost);
+    sb_printf(o, "{\"id\":%d,\"ok\":true,\"n\":%d,\"next\":%" PRIu32 ",\"lost\":%" PRIu32 ",\"now\":%" PRIu32
+              ",\"recs\":[", id, webdbg_lp_count(), next, lost, (uint32_t)xTaskGetTickCount());
+    for (int i = 0; i < n; i++) {
+        sb_printf(o, "%s[%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",\"", i ? "," : "", recs[i].seq, recs[i].site,
+                  recs[i].task, recs[i].tick);
+        for (int k = 0; k < recs[i].len; k++) {
+            sb_printf(o, "%02x", recs[i].data[k]);
+        }
+        sb_printf(o, "\"]");
+    }
+    sb_printf(o, "]}");
+}
+
 /* {"cmd":"point","p":id,"en":true|false}  e  {"cmd":"go","p":id} */
 static void cmd_point(int id, const cJSON *rq, sb_t *o, bool go)
 {
@@ -643,6 +701,10 @@ static void dispatch(const cJSON *rq, sb_t *o)
         cmd_point(id, rq, o, true);
     } else if (!strcmp(cmd, "fbp")) {
         cmd_fbp(id, rq, o);
+    } else if (!strcmp(cmd, "lp")) {
+        cmd_lp(id, rq, o);
+    } else if (!strcmp(cmd, "lplog")) {
+        cmd_lplog(id, rq, o);
     } else if (!strcmp(cmd, "fgo")) {   /* {"i":posicao} ou {"i":-1} para soltar todas */
         webdbg_stop_release((int)jnum(rq, "i", -1));
         sb_printf(o, "{\"id\":%d,\"ok\":true}", id);

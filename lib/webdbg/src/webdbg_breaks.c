@@ -48,13 +48,18 @@ static DRAM_ATTR volatile int s_step_count;
 static uint32_t s_seq;
 static webdbg_stop_t s_stops[WEBDBG_MAX_STOPS];
 static DRAM_ATTR portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+static DRAM_ATTR webdbg_lp_t s_lp[WEBDBG_MAX_LP];
+static DRAM_ATTR volatile int s_lp_count;
+static DRAM_ATTR webdbg_logrec_t s_log[WEBDBG_LOG_N];
+static DRAM_ATTR volatile uint32_t s_log_seq;
+static DRAM_ATTR portMUX_TYPE s_logmux = portMUX_INITIALIZER_UNLOCKED;
 
 IRAM_ATTR NOINSTR void webdbg_trace_pc_slow(uint32_t site, uint32_t sp, const uint32_t *sregs);
 
 /* chamado com s_mux tomado, ou onde a corrida nao importa */
 static inline void hot_update(void)
 {
-    webdbg_hot = (s_fbp_count || s_step_count) ? 1 : 0;
+    webdbg_hot = (s_fbp_count || s_step_count || s_lp_count) ? 1 : 0;
 }
 
 static inline __attribute__((always_inline)) uint32_t cur_sp(void)
@@ -300,11 +305,51 @@ IRAM_ATTR NOINSTR void __sanitizer_cov_trace_pc(void)
 }
 #endif
 
+/* Ponto de log: grava um registro e segue (vale tambem dentro de interrupcao). As variaveis sao lidas
+ * antes de tomar a trava; os enderecos foram conferidos (DRAM) quando a pagina ligou o ponto. */
+IRAM_ATTR NOINSTR static void lp_hit(uint32_t site)
+{
+    int n = s_lp_count;
+    for (int i = 0; i < n; i++) {
+        const webdbg_lp_t *lp = &s_lp[i];
+        if (lp->site != site) {
+            continue;
+        }
+        uint8_t buf[WEBDBG_LP_BYTES];
+        int len = 0;
+        for (int v = 0; v < lp->nv; v++) {
+            const volatile uint8_t *src = (const volatile uint8_t *)lp->addr[v];
+            for (int k = 0; k < lp->size[v] && len < WEBDBG_LP_BYTES; k++) {
+                buf[len++] = src[k];
+            }
+        }
+        bool isr = xPortInIsrContext();
+        uint32_t task = isr ? 0 : (uint32_t)xTaskGetCurrentTaskHandle();
+        uint32_t tick = isr ? xTaskGetTickCountFromISR() : xTaskGetTickCount();
+        portENTER_CRITICAL_SAFE(&s_logmux);
+        uint32_t seq = s_log_seq++;
+        webdbg_logrec_t *r = &s_log[seq % WEBDBG_LOG_N];
+        r->seq = seq;
+        r->site = site;
+        r->task = task;
+        r->tick = tick;
+        r->len = (uint8_t)len;
+        for (int k = 0; k < len; k++) {
+            r->data[k] = buf[k];
+        }
+        portEXIT_CRITICAL_SAFE(&s_logmux);
+        return;
+    }
+}
+
 /* Parte lenta do gancho (algo ligado). site: endereco do bloco; sp: ponteiro de pilha no gancho
  * (Xtensa) ou de quem chamou (RISC-V); sregs: s0..s11 de quem chamou (RISC-V) ou NULL. */
 IRAM_ATTR NOINSTR void webdbg_trace_pc_slow(uint32_t site, uint32_t sp, const uint32_t *sregs)
 {
     s_tpc_seen = true;
+    if (s_lp_count) {
+        lp_hit(site);
+    }
     int step = s_step_count ? step_hit(site, sp) : 0;
     if (step || (s_fbp_count && fbp_enabled(site))) {
         /* quem chamou a funcao do bloco nao e conhecido aqui: a pilha (Xtensa) mostra */
@@ -399,4 +444,54 @@ const webdbg_step_t *webdbg_steps(void)
 void webdbg_step_cancel(void *task)
 {
     step_drop(task);
+}
+
+int webdbg_lp_set(const webdbg_lp_t *lp, int n)
+{
+    if (n > WEBDBG_MAX_LP) {
+        n = WEBDBG_MAX_LP;
+    }
+    taskENTER_CRITICAL(&s_mux);
+    s_lp_count = 0;   /* primeiro zera: o gancho nunca le pontos pela metade */
+    hot_update();
+    taskEXIT_CRITICAL(&s_mux);
+    vTaskDelay(1);    /* quem estava lendo o ponto antigo termina */
+    taskENTER_CRITICAL(&s_mux);
+    memcpy(s_lp, lp, n * sizeof(webdbg_lp_t));
+    s_lp_count = n;
+    hot_update();
+    taskEXIT_CRITICAL(&s_mux);
+    return n;
+}
+
+int webdbg_lp_count(void)
+{
+    return s_lp_count;
+}
+
+int webdbg_log_copy(uint32_t since, webdbg_logrec_t *out, int max, uint32_t *next, uint32_t *lost)
+{
+    portENTER_CRITICAL_SAFE(&s_logmux);
+    uint32_t seq = s_log_seq;
+    portEXIT_CRITICAL_SAFE(&s_logmux);
+    uint32_t first = seq > WEBDBG_LOG_N ? seq - WEBDBG_LOG_N : 0;
+    if (since > seq) {
+        since = first;   /* a pagina pediu um numero que ainda nao existe: o ESP reiniciou */
+    }
+    *lost = since < first ? first - since : 0;
+    if (since < first) {
+        since = first;
+    }
+    int n = 0;
+    while (since < seq && n < max) {
+        portENTER_CRITICAL_SAFE(&s_logmux);
+        out[n] = s_log[since % WEBDBG_LOG_N];
+        portEXIT_CRITICAL_SAFE(&s_logmux);
+        if (out[n].seq == since) {
+            n++;
+        }
+        since++;
+    }
+    *next = since;
+    return n;
 }
