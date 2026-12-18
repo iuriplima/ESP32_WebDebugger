@@ -5,6 +5,9 @@ Sem cabo de depuração: mostra onde cada núcleo está, as tarefas do FreeRTOS,
 (com edição), o código do projeto com pontos de parada, e o que aconteceu antes de um travamento
 ou reset.
 
+**[▶ Abrir a demonstração no navegador](https://iuriplima.github.io/ESP32_WebDebugger/)**: a página
+de verdade, com um ESP32 simulado e o código da demo. Não precisa de placa.
+
 > **Estado:** compila para ESP32, ESP32-S3 e ESP32-C3. A primeira versão rodou na placa da ECU
 > (ESP32-S3); a aba Código, os pontos de parada e a partida automática ainda não foram testados na placa.
 
@@ -151,6 +154,26 @@ abre sozinha. `src/demo.c` tem três tarefas mexendo em variáveis (`g_contador`
 - **`2`**: a tarefa escreve num ponteiro nulo. O chip reinicia e a aba "Core dump" mostra a
   exceção e a pilha de chamadas até `funcao_que_quebra`.
 
+### Demonstração online
+
+O [link da demonstração](https://iuriplima.github.io/ESP32_WebDebugger/) abre esta mesma página com
+um ESP32 simulado no navegador (`demo/demo.js`): as tarefas, as variáveis e o código são os da demo,
+com os nomes e endereços reais do firmware. Os pontos de parada, o `g_demo_modo` (travar ou falhar),
+a caixa-preta e o core dump funcionam como na placa.
+
+A página publicada não consegue falar com uma placa de verdade: o GitHub Pages é https, e o navegador
+bloqueia uma página https de abrir o websocket sem criptografia do ESP32. Com a placa, a página vem
+da própria placa (entrando na rede dela).
+
+Para atualizar a demonstração depois de mudar a página ou a demo:
+
+```
+pio run -e esp32dev
+python demo/build_site.py        # gera demo/_site
+```
+
+e publicar o conteúdo de `demo/_site` no branch `gh-pages` do repositório.
+
 ## O que a página mostra
 
 | Aba | Conteúdo |
@@ -215,5 +238,6 @@ lib/webdbg/                 a biblioteca (copie esta pasta)
     web/index.html          a pagina
     tools/webdbg_symbols.py dados de depuracao no firmware.bin
 src/                        demonstracao (main.cpp + demo.c)
+demo/                       demonstracao online: ESP32 simulado (demo.js) e montagem do site
 docs/                       protocolo entre pagina e ESP32
 ```

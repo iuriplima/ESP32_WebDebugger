@@ -482,7 +482,10 @@ const LS = {
 /* ---------------------------------------------------------------- conexao websocket */
 const host = new URLSearchParams(location.search).get('host') || location.host;
 const WS = { s: null, up: false, id: 0, pend: new Map() };
+/* demonstracao (GitHub Pages): demo/demo.js simula o ESP32 no proprio navegador */
+const DEMO = typeof window !== 'undefined' && window.WEBDBG_DEMO;
 function connect() {
+  if (DEMO) { WS.up = true; setConn(true); onConnected(); return; }
   let s;
   try { s = new WebSocket('ws://' + host + '/ws'); } catch (e) { setTimeout(connect, 2000); return; }
   WS.s = s;
@@ -503,6 +506,7 @@ function connect() {
   };
 }
 function rq(cmd, args) {
+  if (DEMO) return DEMO.rq(cmd, args);
   if (!WS.up) return Promise.reject(new Error('desconectado'));
   const id = ++WS.id;
   return new Promise((res, rej) => {
@@ -627,7 +631,8 @@ async function loadEmbeddedSymbols() {
   try {
     St.symStatus = 'baixando nomes e código do firmware…';
     if (!St.dbg) renderFileList();
-    const r = await fetch((host === location.host ? '' : 'http://' + host) + '/symbols.json', { cache: 'no-store' });
+    const url = DEMO ? DEMO.symbolsUrl : (host === location.host ? '' : 'http://' + host) + '/symbols.json';
+    const r = await fetch(url, { cache: 'no-store' });
     if (r.status === 404) {
       St.symStatus = 'Este firmware não traz nomes nem código: compile com "lib_deps = webdbg" no platformio.ini (ou carregue o .elf no topo para ter os nomes).';
       St.symRetryAt = Infinity;
