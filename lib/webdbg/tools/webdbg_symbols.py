@@ -23,6 +23,11 @@ import struct
 import sys
 import zlib
 
+# webdbg_dwarf.py fica na mesma pasta. Importado aqui, e nao na hora de gerar o .bin: durante o build
+# o PlatformIO ja tirou esta pasta do sys.path quando a acao roda.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import webdbg_dwarf  # noqa: E402
+
 MAGIC = b"WDBGSYM1"
 MAX_FILE = 256 * 1024      # arquivo-fonte maior que isso nao vai junto
 MAX_SRC_TOTAL = 1536 * 1024
@@ -437,7 +442,6 @@ def build_doc(elf_bytes, project_dir):
 
     # Tipos, globais e locais com onde ficam (webdbg_dwarf.py): valores com o tipo certo na pagina.
     try:
-        import webdbg_dwarf
         extra = webdbg_dwarf.collect(elf, in_project, lambda p: findex.get(os.path.normpath(p), -1))
     except Exception as e:   # DWARF inesperado: a pagina segue sem tipos e sem locais
         print("webdbg: aviso: nao li os tipos do DWARF (%s)" % e)
