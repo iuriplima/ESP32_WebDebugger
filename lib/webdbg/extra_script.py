@@ -62,9 +62,18 @@ if enabled():
     sys.path.insert(0, os.path.join(LIB_DIR, "tools"))
     import webdbg_symbols  # noqa: E402
 
-    def _post(source, target, env):
+    def _append(target, source, env):
         bin_path = str(target[0])
         webdbg_symbols.append_symbols(bin_path, os.path.splitext(bin_path)[0] + ".elf", env.subst("$PROJECT_DIR"))
 
-    glob_env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", _post)
+    # Os dados entram no PROPRIO comando que gera o firmware.bin (ElfToBin do espressif32), e nao num
+    # AddPostAction: com o AddPostAction o PlatformIO via o .bin mudado depois de gerado, refazia o .bin
+    # no build seguinte sem rodar a acao, e o firmware.bin (e o Upload) ficava sem os dados.
+    elf2bin = glob_env["BUILDERS"].get("ElfToBin")
+    if elf2bin is not None and not getattr(elf2bin, "_webdbg", False):
+        elf2bin.action = glob_env.Action([elf2bin.action, glob_env.VerboseAction(
+            _append, "webdbg: acrescentando nomes e codigo ao $TARGET")])
+        elf2bin._webdbg = True
+    elif elf2bin is None:
+        print("webdbg: aviso: nao achei o ElfToBin; o firmware.bin vai sem nomes e codigo")
     print("webdbg: depurador web LIGADO neste ambiente (para tirar, comente 'lib_deps = webdbg')")

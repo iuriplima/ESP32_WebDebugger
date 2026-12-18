@@ -98,12 +98,14 @@ canvas.spark{vertical-align:middle}
 <div id="stops"></div>
 
 <section id="s-code">
+  <div id="cstack" class="card" hidden></div>
   <div class="codegrid">
-    <div class="card flist" id="cfiles"><div class="empty">Os arquivos aparecem quando o firmware traz o código (scripts/webdbg_symbols.py).</div></div>
+    <div class="card flist" id="cfiles"><div class="empty">Carregando o código do firmware…</div></div>
     <div class="card" style="padding:0">
       <div class="row" style="padding:10px 14px 6px;margin:0">
         <b id="cname" class="mono"></b>
         <span class="mut small">○ clique para parar quando alguma tarefa entrar na função · ◇ DBG_POINT · faixa azul = onde o processador passa mais tempo (3 s)</span>
+        <label class="small" style="margin-left:auto" title="Quando uma tarefa parar num ponto, abre esta aba no arquivo e na linha"><input type="checkbox" id="autostop" checked> abrir o código quando uma tarefa parar</label>
       </div>
       <div id="cnote" class="small" style="padding:0 14px 8px"></div>
       <div id="cview" class="code"></div>
@@ -520,7 +522,7 @@ const St = {
   taskName: new Map(), tasksPrev: null, cpu: new Map(),
   seq: [0, 0], samples: [[], []], lost: 0,
   tab: 'tasks',
-  dbg: null, fbp: new Set(), points: [], stops: [], code: { f: -1, rows: [], marked: [] }
+  dbg: null, fbp: new Set(), points: [], stops: [], stopKeys: new Set(), code: { f: -1, rows: [], marked: [] }
 };
 const MAXS = 10000;   /* amostras guardadas por nucleo (10 s a 1 kHz) */
 
@@ -608,8 +610,11 @@ async function pollInfo() {
   $('heap').innerHTML = `Livre: <b>${(i.heap_free / 1024).toFixed(1)} kB</b> · mínimo desde o boot: ${(i.heap_min / 1024).toFixed(1)} kB · maior bloco: ${(i.heap_largest / 1024).toFixed(1)} kB`;
   /* simbolos: primeiro os embutidos no firmware; troca sozinho quando o firmware muda (outro SHA) */
   const stale = St.symEmbedded && validSha(i.elf_sha256) && i.elf_sha256 !== St.elfSha;
-  if ((!St.sym || stale) && St.symTriedFor !== devKey()) {
+  const noCode = St.symEmbedded && !St.dbg && St.symNoCode !== devKey();   /* nomes ok, codigo nao */
+  /* tenta de novo a cada 8 s se o download falhar (o ESP pode estar ocupado); 404 = firmware sem dados */
+  if ((!St.sym || stale || noCode) && (St.symTriedFor !== devKey() || Date.now() > (St.symRetryAt || 0))) {
     St.symTriedFor = devKey();
+    St.symRetryAt = Date.now() + 8000;
     if (!(await loadEmbeddedSymbols()) && !St.sym) tryCachedSymbols();
   }
   /* depurador em outra porta (ex.: 8080): link para a pagina da aplicacao, na 80 */
@@ -618,26 +623,52 @@ async function pollInfo() {
   renderElfState();
 }
 async function loadEmbeddedSymbols() {
+  let d;
   try {
+    St.symStatus = 'baixando nomes e código do firmware…';
+    if (!St.dbg) renderFileList();
     const r = await fetch((host === location.host ? '' : 'http://' + host) + '/symbols.json', { cache: 'no-store' });
-    if (!r.ok) return false;
-    const d = await r.json();
-    const byName = (x, y) => x.n < y.n ? -1 : x.n > y.n ? 1 : 0;
-    const elf = {
-      arch: d.arch, app: null,
-      funcs: d.f.map(([n, a, s]) => ({ n: Core.demangle(n), a, s })).sort((x, y) => x.a - y.a),
-      objs: d.o.map(([n, a, s, l, sec]) => ({ n: Core.demangle(n), a, s, l, sec })).sort(byName)
-    };
-    useElf(elf, d.sha);
-    St.symEmbedded = true;
+    if (r.status === 404) {
+      St.symStatus = 'Este firmware não traz nomes nem código: compile com "lib_deps = webdbg" no platformio.ini (ou carregue o .elf no topo para ter os nomes).';
+      St.symRetryAt = Infinity;
+      renderFileList();
+      return false;
+    }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    d = await r.json();
+  } catch (e) {
+    St.symStatus = `Não consegui baixar o código do ESP32 (${e.message}). Tentando de novo…`;
+    renderFileList();
+    return false;
+  }
+  const byName = (x, y) => x.n < y.n ? -1 : x.n > y.n ? 1 : 0;
+  const elf = {
+    arch: d.arch, app: null,
+    funcs: d.f.map(([n, a, s]) => ({ n: Core.demangle(n), a, s })).sort((x, y) => x.a - y.a),
+    objs: d.o.map(([n, a, s, l, sec]) => ({ n: Core.demangle(n), a, s, l, sec })).sort(byName)
+  };
+  useElf(elf, d.sha);
+  St.symEmbedded = true;
+  try {
     St.dbg = buildDbg(d);
-    St.lineCache = new Map();
-    St.code = { f: -1, rows: [], marked: [] };
-    loadFbp(); syncFbp(); renderFileList();
-    if (St.tab === 'code') openCode();
-    renderElfState();
-    return true;
-  } catch (e) { return false; }
+    St.symStatus = St.dbg ? '' : 'Este firmware traz só os nomes, sem o código (biblioteca antiga): recompile e grave de novo.';
+  } catch (e) {
+    St.dbg = null;
+    St.symStatus = 'Erro ao montar o código: ' + e.message;
+    console.error(e);
+  }
+  if (!St.dbg) St.symNoCode = devKey();
+  St.lineCache = new Map();
+  St.code = { f: -1, rows: [], marked: [] };
+  loadFbp(); syncFbp(); renderFileList();
+  if (St.tab === 'code') {
+    /* se ja havia tarefa parada (o codigo chegou depois do aviso), vai direto para a linha dela */
+    const s = St.stops[0], p = St.points.find(q => q.paused);
+    if (s || p) goToStop(s ? { s } : { p }); else openCode();
+  }
+  renderCallStack();
+  renderElfState();
+  return true;
 }
 
 /* ---------------------------------------------------------------- .elf */
@@ -928,30 +959,87 @@ function renderPointsTable() {
   $('tpoints').innerHTML = h;
 }
 const NOISE = /^(__cyg_profile_func_enter|pause_here|capture_backtrace|esp_backtrace_get_start|fbp_enabled)$/;
+/* pilha de uma tarefa parada na entrada de funcao: a propria funcao e depois quem chamou, nivel a nivel */
+function stopFrames(s) {
+  const e = St.dbg && St.dbg.fe.get(s.fn);
+  const out = [e ? `<a href="#" data-goto="${e.f}:${e.l}"><b>${esc(e.name)}</b></a> <a href="#" class="loc" data-goto="${e.f}:${e.l}">${esc(baseName(St.dbg.files[e.f]))}:${e.l}</a>` : symHtml(s.fn)];
+  let prev = e ? e.name : fnOf(s.fn);
+  const bt = (s.bt || []).filter(a => !NOISE.test(fnOf(a - 1)));
+  for (const a of bt.length ? bt : [s.caller]) {
+    const n = fnOf(a - 1);
+    if (n === prev) continue;   /* o 1o nivel da pilha e a propria funcao parada */
+    out.push(symHtml(a, true));
+    prev = n;
+  }
+  return out;
+}
 function renderStops() {
+  /* tarefa que acabou de parar: leva ao codigo, como o VS Code faz num breakpoint */
+  const keys = new Set();
+  let fresh = null;
+  for (const s of St.stops) { const k = `s${s.i}:${s.h}:${s.fn}`; keys.add(k); if (!St.stopKeys.has(k) && !fresh) fresh = { s }; }
+  for (const p of St.points) if (p.paused) { const k = `p${p.p}:${p.paused}`; keys.add(k); if (!St.stopKeys.has(k) && !fresh) fresh = { p }; }
+  St.stopKeys = keys;
+  document.title = keys.size ? '⏸ ESP32 Web Debugger' : 'ESP32 Web Debugger';
+
   let h = '';
   for (const s of St.stops) {
     const e = St.dbg && St.dbg.fe.get(s.fn);
     const where = e ? `<b>${esc(e.name)}</b> <a href="#" class="loc" data-goto="${e.f}:${e.l}">${esc(baseName(St.dbg.files[e.f]))}:${e.l}</a>` : symHtml(s.fn);
-    const bt = (s.bt || []).filter(a => !NOISE.test(fnOf(a - 1)));
-    h += `<div class="alert">⏸ Tarefa <b>${esc(s.task)}</b> parada na entrada de ${where} <span class="mut">· chamada por</span> ${symHtml(s.caller, true)} <span class="mut">· há ${fmtMs(s.ms)}</span>
-      <button class="b pri sgo" data-i="${s.i}">Continuar</button>
-      ${bt.length ? `<details style="flex-basis:100%"><summary class="small">pilha de chamadas</summary><ol class="mono small">${bt.map(a => `<li>${symHtml(a, true)}</li>`).join('')}</ol></details>` : ''}</div>`;
+    h += `<div class="alert">⏸ Tarefa <b>${esc(s.task)}</b> parada na entrada de ${where} <span class="mut">· chamada por</span> ${symHtml(s.caller, true)}
+      <button class="b pri sgo" data-i="${s.i}">Continuar</button></div>`;
   }
   for (const p of St.points) if (p.paused) {
     const fi = fileIdxOf(p.path);
     h += `<div class="alert">⏸ Tarefa <b>${esc(p.paused)}</b> parada no DBG_POINT <b>${esc(p.name)}</b> ${fi >= 0 ? `<a href="#" class="loc" data-goto="${fi}:${p.line}">${esc(p.file)}:${p.line}</a>` : esc(p.file) + ':' + p.line} <button class="b pri pgo" data-p="${p.p}">Continuar</button></div>`;
   }
-  if (St.stops.length > 1) h += '<div class="row"><button class="b sgoall">Continuar todas</button></div>';
+  if (keys.size > 1) h += '<div class="row"><button class="b sgoall">Continuar todas</button></div>';
   if ($('stops').innerHTML !== h) $('stops').innerHTML = h;
+  renderCallStack();
+  if (fresh && $('autostop').checked) goToStop(fresh);
 }
-$('stops').onclick = async e => {
+function goToStop(x) {
+  if (x.s) {
+    const e = St.dbg && St.dbg.fe.get(x.s.fn);
+    if (e) openCode(e.f, e.l); else openCode();
+  } else {
+    const fi = fileIdxOf(x.p.path);
+    if (fi >= 0) openCode(fi, x.p.line); else openCode();
+  }
+}
+/* painel "tarefas paradas" no topo da aba Codigo, com a pilha clicavel */
+function renderCallStack() {
+  const el = $('cstack');
+  const pts = St.points.filter(p => p.paused);
+  if (!St.stops.length && !pts.length) { if (!el.hidden) { el.hidden = true; el.innerHTML = ''; } return; }
+  let h = '<h3>⏸ Tarefas paradas <span class="mut small" style="font-weight:normal">clique num nível da pilha para ver a linha</span></h3>';
+  for (const s of St.stops) {
+    h += `<div style="margin:8px 0"><b>${esc(s.task)}</b> <button class="b pri sgo" data-i="${s.i}">Continuar</button>
+      <ol class="small" style="margin:4px 0 0">${stopFrames(s).map(f => `<li>${f}</li>`).join('')}</ol></div>`;
+  }
+  for (const p of pts) {
+    const fi = fileIdxOf(p.path);
+    h += `<div style="margin:8px 0"><b>${esc(p.paused)}</b> <button class="b pri pgo" data-p="${p.p}">Continuar</button>
+      <ol class="small" style="margin:4px 0 0"><li>DBG_POINT <b>${esc(p.name)}</b> ${fi >= 0 ? `<a href="#" class="loc" data-goto="${fi}:${p.line}">${esc(p.file)}:${p.line}</a>` : esc(p.file) + ':' + p.line}</li></ol></div>`;
+  }
+  if (St.stops.length + pts.length > 1) h += '<button class="b sgoall">Continuar todas</button>';
+  if (el.innerHTML !== h) el.innerHTML = h;
+  el.hidden = false;
+}
+async function stopButtons(e) {
   const b = e.target.closest('button'); if (!b) return;
   if (b.classList.contains('sgo')) await rq('fgo', { i: +b.dataset.i }).catch(err => alert(err.message));
-  if (b.classList.contains('sgoall')) await rq('fgo', { i: -1 }).catch(err => alert(err.message));
+  if (b.classList.contains('sgoall')) {
+    await rq('fgo', { i: -1 }).catch(err => alert(err.message));
+    for (const p of St.points) if (p.paused) await rq('go', { p: p.p }).catch(() => {});
+  }
   if (b.classList.contains('pgo')) await rq('go', { p: +b.dataset.p }).catch(err => alert(err.message));
   pollPoints();
-};
+}
+$('stops').onclick = stopButtons;
+$('cstack').onclick = stopButtons;
+$('autostop').checked = LS.get('webdbg.autostop', true);
+$('autostop').onchange = e => LS.set('webdbg.autostop', e.target.checked);
 $('tpoints').onchange = async e => {
   if (e.target.classList.contains('pen')) { await rq('point', { p: +e.target.dataset.p, en: e.target.checked }).catch(err => alert(err.message)); pollPoints(); }
   if (e.target.classList.contains('fen')) { toggleFbp(+e.target.dataset.a); renderPointsTable(); }
@@ -967,7 +1055,11 @@ document.addEventListener('click', e => {
 
 /* ---------------------------------------------------------------- aba Codigo */
 function renderFileList() {
-  if (!St.dbg) { $('cfiles').innerHTML = '<div class="empty">O código aparece quando o firmware é compilado com o scripts/webdbg_symbols.py.</div>'; return; }
+  if (!St.dbg) {
+    const msg = St.symStatus || (WS.up ? 'Carregando o código do firmware…' : 'Esperando a conexão com o ESP32…');
+    $('cfiles').innerHTML = `<div class="empty">${esc(msg)}</div>`;
+    return;
+  }
   const count = new Array(St.dbg.files.length).fill(0);
   for (const a of St.fbp) { const e = St.dbg.fe.get(a); if (e) count[e.f]++; }
   for (const p of St.points) if (p.en) { const fi = fileIdxOf(p.path); if (fi >= 0) count[fi]++; }
