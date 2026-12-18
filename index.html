@@ -89,6 +89,7 @@ canvas.spark{vertical-align:middle}
 .dbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--accbg);border-radius:10px 10px 0 0}
 .dbar button:disabled{opacity:.35;cursor:default}
 .dbar select{max-width:220px}
+.dbar .right{margin-left:auto;display:flex;gap:6px;align-items:center}
 .path{margin:4px 0 0;padding-left:0;list-style:none}
 .path li{padding:1px 0}
 .path li.last{font-weight:600}
@@ -136,6 +137,10 @@ canvas.spark{vertical-align:middle}
         <button class="b small" id="dbinto" title="Entrar (F11): anda até a próxima linha com ○, mesmo dentro de uma função chamada">↘ Entrar</button>
         <button class="b small" id="dbout" title="Sair da função (Shift+F11): anda até voltar para quem chamou">↗ Sair</button>
         <span id="dbinfo" class="small"></span>
+        <span class="right">
+          <button class="b small" id="dbrestart" title="Reinicia o ESP32 e para na primeira linha do projeto (o começo do setup), como um depurador: depois é só dar ▶">⟲ Reiniciar parado no início</button>
+          <label class="small" title="Todo boot para no começo do setup e espera o ▶ (cuidado: sem ninguém na página, o projeto não roda)"><input type="checkbox" id="dbalways"> sempre parar no início</label>
+        </span>
       </div>
       <div class="row" style="padding:10px 14px 6px;margin:0">
         <b id="cname" class="mono"></b>
@@ -1521,7 +1526,7 @@ function renderStops() {
 }
 /* passo a passo: os mesmos atalhos do VS Code */
 const STEP_TXT = { 1: 'entrando na próxima linha', 2: 'indo para a próxima linha', 3: 'saindo da função', 4: 'pausando (para quando passar pelo código do projeto)', 5: 'executando até a linha escolhida' };
-const STOP_TXT = { 0: 'parada em', 4: 'pausada em' };
+const STOP_TXT = { 0: 'parada em', 4: 'pausada em', 6: 'parada no início em' };
 function stepButtons(s) {
   const go = `<button class="b pri sgo" data-i="${s.i}" title="Continuar (F5)">▶ Continuar</button>`;
   if (!s.canstep) return go;
@@ -1595,6 +1600,9 @@ function renderDbar() {
   if (h) St.dbTask = h;
   const can = !!(St.info && St.info.step && St.dbg && St.dbg.siteIsRet);
   const walk = St.steps.find(w => w.h === h);
+  $('dbrestart').disabled = !can || !WS.up;
+  $('dbalways').disabled = !can || !WS.up || !St.info || St.info.bootstop === undefined;
+  if (St.info && St.info.bootstop !== undefined && document.activeElement !== $('dbalways')) $('dbalways').checked = St.info.bootstop === 1;
   $('dbgo').disabled = !s;
   $('dbover').disabled = $('dbinto').disabled = $('dbout').disabled = !(s && s.canstep);
   $('dbpause').disabled = !!(s || !h || !can || walk);
@@ -1616,6 +1624,18 @@ $('dbpause').onclick = async () => {
   setTimeout(pollPoints, 80);
 };
 $('dbinfo').onclick = e => stopButtons(e);
+/* parar no início: 2 = só no próximo boot, 1 = sempre (guardado na NVS do ESP32) */
+$('dbrestart').onclick = async () => {
+  if (!confirm('Reiniciar o ESP32 e parar no começo do setup()? O projeto só segue quando você clicar em ▶ Continuar.')) return;
+  try {
+    if (!(St.info && St.info.bootstop === 1)) await rq('bootstop', { mode: 2 });
+    await rq('restart');
+  } catch (err) { alert(err.message); }
+};
+$('dbalways').onchange = async e => {
+  try { const r = await rq('bootstop', { mode: e.target.checked ? 1 : 0 }); if (St.info) St.info.bootstop = r.bootstop; }
+  catch (err) { e.target.checked = !e.target.checked; alert(err.message); }
+};
 function goToStop(x) {
   if (x.s) {
     const loc = siteLoc(x.s.fn) || (St.dbg && St.dbg.fe.get(x.s.fn));
