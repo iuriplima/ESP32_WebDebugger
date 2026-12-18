@@ -84,6 +84,7 @@ webdbg_point_t *webdbg_point_find(uint32_t id);
 #define WEBDBG_STEP_PAUSE 4   /* tarefa rodando: para no proximo bloco do projeto ("Pausar") */
 #define WEBDBG_STEP_RUNTO 5   /* para quando chegar num dos enderecos dados ("Executar ate aqui") */
 #define WEBDBG_RUNTO_MAX  8   /* enderecos de uma linha para o "Executar ate aqui" */
+#define WEBDBG_STEP_BOOT  6   /* parada no inicio (primeiro bloco do projeto que a loopTask executa) */
 
 typedef struct {
     void *volatile task;      /* tarefa parada (NULL = posicao livre) */
@@ -153,6 +154,13 @@ int webdbg_log_copy(uint32_t since, webdbg_logrec_t *out, int max, uint32_t *nex
 
 /* caminho ate a falha: ultimos blocos de cada nucleo (endereco, tarefa, repeticoes seguidas) */
 void webdbg_trail_boot(void);   /* no inicio: separa o caminho de antes do reset e comeca outro */
+
+/* parar no inicio: a loopTask para no primeiro bloco do projeto (o comeco do setup()) */
+void webdbg_boot_stop_arm(void);
+/* configuracao guardada na NVS: 0 nao para, 1 sempre para, 2 para so no proximo boot */
+int webdbg_bootstop_get(void);
+esp_err_t webdbg_bootstop_set(int mode);
+bool webdbg_bootstop_take(void);   /* no boot: deve parar? (consome o "so no proximo") */
 bool webdbg_trail_on(void);
 void webdbg_trail_enable(bool on);
 /* last: o de antes do reset. Copia ate max entradas do nucleo, da mais antiga para a mais nova, em
@@ -172,6 +180,10 @@ esp_err_t webdbg_wifi_start(int mode);
 /* Espera ate wait_ms o projeto ligar o Wi-Fi; se ligou, espera a rede subir e devolve 2, senao 0. */
 int webdbg_wifi_decide(uint32_t wait_ms);
 int webdbg_wifi_mode(void);          /* modo em uso (-1 = ainda nao iniciado) */
+/* Rede do projeto: guarda na NVS a configuracao em uso (AP ou STA), e sobe essa mesma rede antes do
+ * setup() quando o projeto fica parado no inicio (devolve false se nao ha nada guardado). */
+void webdbg_wifi_save_net(void);
+bool webdbg_wifi_early(void);
 uint16_t webdbg_port(void);          /* porta do servidor do depurador */
 const char *webdbg_wifi_desc(void);
 /* IP do ESP32 na rede em que a pagina e acessada (AP se houver, senao o da estacao) */

@@ -6,7 +6,7 @@
  * sao os reais da demonstracao (symbols.json gerado do firmware.elf da demo); o comportamento das
  * tarefas e das variaveis e imitado aqui: contador, sensor, trabalho, loop do Arduino, ponto de parada
  * DBG_POINT no sensor, pontos de parada por linha, passo a passo, pausar e executar ate aqui, variaveis locais,
- * pontos de log, cobertura (linhas que rodaram), caminho ate a falha, travamento (g_demo_modo = 1) e falha (= 2).
+ * pontos de log, cobertura (linhas que rodaram), caminho ate a falha, parar no inicio, travamento (g_demo_modo = 1) e falha (= 2).
  */
 (function () {
   'use strict';
@@ -24,6 +24,7 @@
   let lps = [], lpLast = {}, logRecs = [], logSeq = 0;   /* pontos de log e os registros (circular, 128) */
   let covOn = false, covAcc = {}, covT = 0;                /* cobertura: passagens (fracionarias) por endereco */
   let trailLast = null;                                    /* caminho de antes do ultimo reset: [nucleo0, nucleo1] */
+  let bootstop = 0;                                        /* 0 nao para, 1 sempre, 2 so no proximo boot */
   const SITEINFO = new Map(), LINESITE = new Map(), FNLINES = {}, FNTXT = {};   /* endereco <-> funcao e linha */
   const point = { p: 0x3ffc8000, name: 'sensor: depois da leitura', file: 'demo.c', path: 'src/demo.c', line: 64, hits: 0, en: false, paused: null, lastT: 0 };
   const lines = {};
@@ -139,6 +140,11 @@
     stuckSince = -1; fbp = []; stops = []; nextHit = {}; walking = []; lps = []; logRecs = []; logSeq = 0; covOn = false; covAcc = {};
     point.hits = 0; point.paused = null; point.lastT = 0;
     initMem();
+    if (bootstop) {   /* parado no inicio: a loopTask para no comeco do setup() */
+      if (bootstop === 2) bootstop = 0;
+      const a = LINESITE.get('_Z5setupv:' + (FNLINES._Z5setupv || [])[0]);
+      if (a) makeStop(a, 'loopTask', [a, fa('_Z8loopTaskPv', 23)], 6);
+    }
   }
 
   /* ---- simulacao: avanca ate "agora" -------------------------------------------------------------- */
@@ -197,6 +203,9 @@
       if (l === last && l > body) return back[fn]();
       return T(fn, cond);   /* entrada */
     }
+    /* setup(): Entrar vai para demo_start; o resto termina o setup e cai no loop() (mesma pilha) */
+    if (fn === '_Z5setupv') return mode === 1 ? T('demo_start', (FNLINES.demo_start || [])[0]) : mode === 2 ? T('_Z4loopv', (FNLINES._Z4loopv || [])[0]) : null;
+    if (fn === 'demo_start') return T('_Z4loopv', (FNLINES._Z4loopv || [])[0]);
     if (fn === 'tarefa_contador') return T(fn, l, 100);
     if (fn === '_Z4loopv') return T(fn, l, 1000);   /* loop() volta ao loopTask, que o chama de novo */
     if (fn === 'tarefa_sensor') { const i = L.indexOf(l); return i + 1 < L.length ? T(fn, L[i + 1]) : T(fn, L[0], 50); }
@@ -321,7 +330,7 @@
       case 'info': return { chip: 'esp32 (simulado)', cores: 2, rev: 3, arch: 'xtensa', idf: 'v4.4.7', app: 'Demonstracao', ver: '',
         built: '', elf_sha256: doc.sha, reset: resetReason, reset_str: RESET_STR[resetReason], uptime_ms: up(), tick_hz: 1000,
         heap_free: 214532 - rnd(2000), heap_min: 198012, heap_largest: 110580, net: 'demonstracao no navegador (ESP32 simulado)',
-        write: true, samples_cap: 512, bb: !!bb, fbp: true, step: true };
+        write: true, samples_cap: 512, bb: !!bb, fbp: true, step: true, bootstop };
       case 'tasks': return tasks();
       case 'samples': return samples();
       case 'read': return { addr: a.addr, hex: readHex(a.addr, a.len) };
@@ -373,6 +382,7 @@
         for (const a2 in covAcc) if (covAcc[a2] >= 1) hx += h32(+a2) + h32(Math.floor(covAcc[a2]));
         return { on: covOn, full: false, next: -1, hex: hx };
       }
+      case 'bootstop': bootstop = a.mode | 0; return { bootstop };
       case 'trail':
         if (a.last) return { on: true, cores: trailLast || [null, null] };
         return { on: true, cores: trailSeq(0, stops) };
@@ -471,7 +481,7 @@
     note.className = 'alert';
     note.style.cssText = 'background:var(--accbg);border-color:var(--acc)';
     note.innerHTML = '<b>Demonstração</b> com um ESP32 simulado no navegador (nomes, código e endereços reais da demo). ' +
-      'Experimente: na aba <b>Tarefas</b>, pause a <code>trabalho</code> no ⏸; na aba <b>Código</b>, clique no ○ de qualquer linha e, com a tarefa parada, ande com <b>Próxima linha</b> (F10), <b>Entrar</b> (F11) e <b>Sair</b> (Shift+F11), ou clique com o botão direito numa linha: <b>Executar até aqui</b> ou <b>Ponto de log</b> (registra sem parar; experimente na linha do <code>g_contador++</code> com <code>g_contador</code>); ligue <b>linhas que rodaram</b> para ver o que já executou; na aba <b>Variáveis</b>, procure ' +
+      'Experimente: na aba <b>Código</b>, <b>⟲ Reiniciar parado no início</b> e depois ⤼/↘/▶ na barra; na aba <b>Tarefas</b>, pause a <code>trabalho</code> no ⏸; na aba <b>Código</b>, clique no ○ de qualquer linha e, com a tarefa parada, ande com <b>Próxima linha</b> (F10), <b>Entrar</b> (F11) e <b>Sair</b> (Shift+F11), ou clique com o botão direito numa linha: <b>Executar até aqui</b> ou <b>Ponto de log</b> (registra sem parar; experimente na linha do <code>g_contador++</code> com <code>g_contador</code>); ligue <b>linhas que rodaram</b> para ver o que já executou; na aba <b>Variáveis</b>, procure ' +
       '<code>g_demo_modo</code> e mude para <b>1</b> (a tarefa trava e, 5 s depois, o "watchdog" reinicia) ou <b>2</b> (falha com core dump). ' +
       'Para usar de verdade, ponha a biblioteca no seu projeto: <a href="https://github.com/iuriplima/ESP32_WebDebugger#como-colocar-no-seu-projeto">como fazer</a>.';
     main.insertBefore(note, main.firstChild);

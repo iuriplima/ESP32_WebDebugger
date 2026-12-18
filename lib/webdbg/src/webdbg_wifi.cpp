@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
+#include "esp_wifi.h"
+#include "nvs.h"
 #include "webdbg_priv.h"
 
 static char s_desc[96] = "Wi-Fi ainda nao iniciado";
@@ -97,6 +99,79 @@ void webdbg_captive_attach(WebServer &srv)
 #else
     (void)srv;
 #endif
+}
+
+/* ---- rede do projeto guardada na NVS (para subir antes do setup() no "parar no inicio") ---- */
+typedef struct {
+    uint8_t kind;   /* 1 AP, 2 STA */
+    uint8_t chan;
+    char ssid[33];
+    char pass[65];
+} net_t;
+
+extern "C" void webdbg_wifi_save_net(void)
+{
+    net_t n;
+    memset(&n, 0, sizeof(n));
+    wifi_config_t c;
+    if ((WiFi.getMode() & WIFI_AP) && esp_wifi_get_config(WIFI_IF_AP, &c) == ESP_OK) {
+        n.kind = 1;
+        n.chan = c.ap.channel;
+        memcpy(n.ssid, c.ap.ssid, sizeof(c.ap.ssid) < 32 ? sizeof(c.ap.ssid) : 32);
+        memcpy(n.pass, c.ap.password, 64);
+    } else if ((WiFi.getMode() & WIFI_STA) && esp_wifi_get_config(WIFI_IF_STA, &c) == ESP_OK) {
+        n.kind = 2;
+        memcpy(n.ssid, c.sta.ssid, 32);
+        memcpy(n.pass, c.sta.password, 64);
+    } else {
+        return;
+    }
+    nvs_handle_t h;
+    if (nvs_open("webdbg", NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    net_t old;
+    size_t len = sizeof(old);
+    if (nvs_get_blob(h, "net", &old, &len) != ESP_OK || len != sizeof(old) || memcmp(&old, &n, sizeof(n))) {
+        nvs_set_blob(h, "net", &n, sizeof(n));   /* so grava se mudou (poupa a flash) */
+        nvs_commit(h);
+    }
+    nvs_close(h);
+}
+
+extern "C" bool webdbg_wifi_early(void)
+{
+    net_t n;
+    size_t len = sizeof(n);
+    nvs_handle_t h;
+    if (nvs_open("webdbg", NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    bool ok = nvs_get_blob(h, "net", &n, &len) == ESP_OK && len == sizeof(n) && n.ssid[0];
+    nvs_close(h);
+    if (!ok) {
+        return false;
+    }
+    n.ssid[32] = 0;
+    n.pass[64] = 0;
+    if (n.kind == 1) {
+        WiFi.mode(WIFI_AP);
+        if (!WiFi.softAP(n.ssid, n.pass[0] ? n.pass : NULL, n.chan ? n.chan : 1)) {
+            return false;
+        }
+#if WEBDBG_CAPTIVE
+        captive_dns_start();
+#endif
+        printf("[webdbg] parado no inicio: subi a rede do projeto \"%s\"\n", n.ssid);
+    } else {
+        WiFi.mode(WIFI_STA);
+        WiFi.begin(n.ssid, n.pass);
+        for (int i = 0; i < 100 && WiFi.status() != WL_CONNECTED; i++) {
+            delay(100);
+        }
+        printf("[webdbg] parado no inicio: conectando em \"%s\"\n", n.ssid);
+    }
+    return true;
 }
 
 /* ---- Wi-Fi ---------------------------------------------------------------------------------------- */

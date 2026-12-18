@@ -266,10 +266,10 @@ static void cmd_info(int id, sb_t *o)
               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     sb_printf(o, "\"net\":");
     sb_str(o, webdbg_wifi_desc());
-    sb_printf(o, ",\"write\":%s,\"samples_cap\":%u,\"bb\":%s,\"fbp\":%s,\"step\":%s}",
+    sb_printf(o, ",\"write\":%s,\"samples_cap\":%u,\"bb\":%s,\"fbp\":%s,\"step\":%s,\"bootstop\":%d}",
               WEBDBG_ALLOW_WRITE ? "true" : "false", (unsigned)webdbg_sampler_capacity(),
               webdbg_blackbox()->valid ? "true" : "false", webdbg_fbp_available() ? "true" : "false",
-              webdbg_step_available() ? "true" : "false");
+              webdbg_step_available() ? "true" : "false", webdbg_bootstop_get());
 }
 
 static void cmd_tasks(int id, sb_t *o)
@@ -759,6 +759,13 @@ static void dispatch(const cJSON *rq, sb_t *o)
         cmd_lp(id, rq, o);
     } else if (!strcmp(cmd, "lplog")) {
         cmd_lplog(id, rq, o);
+    } else if (!strcmp(cmd, "bootstop")) {   /* {"mode":0 nao para|1 sempre|2 so no proximo boot} */
+        esp_err_t e = webdbg_bootstop_set((int)jnum(rq, "mode", 0));
+        if (e == ESP_OK) {
+            sb_printf(o, "{\"id\":%d,\"ok\":true,\"bootstop\":%d}", id, webdbg_bootstop_get());
+        } else {
+            reply_err(o, id, esp_err_to_name(e));
+        }
     } else if (!strcmp(cmd, "trail")) {
         cmd_trail(id, rq, o);
     } else if (!strcmp(cmd, "cov")) {

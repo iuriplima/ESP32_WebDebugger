@@ -180,7 +180,7 @@ e publicar o conteúdo de `demo/_site` no branch `gh-pages` do repositório.
 | Aba | Conteúdo |
 |---|---|
 | **Tarefas** | Cada tarefa do FreeRTOS: estado, núcleo, prioridade, CPU %, sobra de pilha, onde está agora, função em que passa mais tempo e o último `DBG_TRACE()`. O ⏸ pausa a tarefa no próximo ○ que ela executar |
-| **Código** | Os arquivos `.c`/`.cpp` do projeto, com realce. Clicar no ○ de uma linha liga um ponto de parada nela: a tarefa que chegar na linha fica parada antes de executá-la até clicar em Continuar (o resto segue rodando), e o topo da página mostra quem parou, onde, a pilha, o caminho até ali e os parâmetros e variáveis locais da função parada. Uma barra fixa no topo do código, como a do VS Code, tem ▶ Continuar, ⏸ Pausar (escolhendo a tarefa), ⤼ Próxima linha, ↘ Entrar e ↗ Sair, acesos só quando fazem sentido. Parada, a tarefa anda passo a passo como no VS Code: **Próxima linha** (F10), **Entrar** (F11), **Sair da função** (Shift+F11) e **Continuar** (F5); o botão direito numa linha tem **Executar até aqui**. Passar o mouse sobre uma variável global, `static` ou local da tarefa parada mostra o valor atual, com o tipo dela (struct, vetor, texto, float...). Pelo mesmo menu, **Ponto de log** (◉): a tarefa passa sem parar e cada passagem aparece num log ao vivo, com a hora, a tarefa e até 4 variáveis escolhidas. A caixa **linhas que rodaram** marca o número da linha em verde se ela já executou (o mouse mostra quantas vezes) e em vermelho se ainda não, com a porcentagem por arquivo. Os ◇ são os `DBG_POINT`. Uma faixa azul mostra em que linhas o processador passa mais tempo |
+| **Código** | Os arquivos `.c`/`.cpp` do projeto, com realce. Clicar no ○ de uma linha liga um ponto de parada nela: a tarefa que chegar na linha fica parada antes de executá-la até clicar em Continuar (o resto segue rodando), e o topo da página mostra quem parou, onde, a pilha, o caminho até ali e os parâmetros e variáveis locais da função parada. Uma barra fixa no topo do código, como a do VS Code, tem ▶ Continuar, ⏸ Pausar (escolhendo a tarefa), ⤼ Próxima linha, ↘ Entrar e ↗ Sair, acesos só quando fazem sentido, e **⟲ Reiniciar parado no início**: o ESP32 reinicia e para no começo do `setup()`, como um depurador, esperando o ▶ (a caixa **sempre parar no início** faz isso em todo boot). Parada, a tarefa anda passo a passo como no VS Code: **Próxima linha** (F10), **Entrar** (F11), **Sair da função** (Shift+F11) e **Continuar** (F5); o botão direito numa linha tem **Executar até aqui**. Passar o mouse sobre uma variável global, `static` ou local da tarefa parada mostra o valor atual, com o tipo dela (struct, vetor, texto, float...). Pelo mesmo menu, **Ponto de log** (◉): a tarefa passa sem parar e cada passagem aparece num log ao vivo, com a hora, a tarefa e até 4 variáveis escolhidas. A caixa **linhas que rodaram** marca o número da linha em verde se ela já executou (o mouse mostra quantas vezes) e em vermelho se ainda não, com a porcentagem por arquivo. Os ◇ são os `DBG_POINT`. Uma faixa azul mostra em que linhas o processador passa mais tempo |
 | **Onde está** | Por núcleo: o que está rodando agora, % por tarefa e as funções que mais aparecem. Avisa "parece preso" quando uma função ocupa 90%+ do núcleo por 2 s |
 | **Variáveis** | Procura variáveis globais e `static` pelo nome, mostra o valor ao vivo (com gráfico) e permite alterar. Tipos: inteiros, float, bool, texto, hex, vetores (`índice=valor` para alterar um item) |
 | **Pontos de parada** | Lista das linhas com ponto de parada, dos pontos de log e dos `DBG_POINT("nome")`, com passagens e situação |
@@ -210,6 +210,11 @@ sem os dados embutidos, o botão **Carregar .elf** traz os nomes à mão
   (a mesma função, ou quem chamou depois do retorno), pulando o que as funções chamadas fazem;
   "Sair" só com a pilha acima. As outras tarefas seguem rodando. "Pausar" (aba Tarefas) e "Executar
   até aqui" usam o mesmo mecanismo: param no próximo bloco, ou só num dos blocos da linha escolhida.
+- **Parar no início:** a escolha fica na NVS do ESP32. No boot, antes do `setup()`, o depurador arma
+  uma parada no primeiro bloco do projeto que a `loopTask` executar. Como o `setup()` parado não liga
+  o Wi-Fi do projeto, o depurador sobe a mesma rede que o projeto usou da última vez (também guardada
+  na NVS) com o depurador na mesma porta; quando o `setup()` roda, ele liga a rede igual. Sem rede
+  guardada, sobe a rede própria do depurador.
 - **Pontos de log:** no mesmo gancho de bloco; se o endereço é de um ponto de log, o ESP32 copia as
   variáveis escolhidas e grava hora e tarefa num buffer circular de 128 registros (vale também em
   interrupção), e a página busca os novos a cada meio segundo.
@@ -239,6 +244,11 @@ sem os dados embutidos, o botão **Carregar .elf** traz os nomes à mão
   No máximo 32 endereços ligados ao mesmo tempo (uma linha pode ter mais de um). Bibliotecas
   baixadas (`.pio/libdeps`) e o framework ficam sem os ganchos. Não ponha ponto em código que roda
   com interrupções desligadas ou dentro de seção crítica.
+- **Parar no início:** com a caixa "sempre parar no início", nenhum boot roda o projeto até alguém dar
+  ▶ na página; não deixe ligada fora da bancada. No boot parado, o portal cativo não abre a página
+  sozinho na rede do projeto (quem atende a porta 80 é o servidor do projeto, que ainda não subiu):
+  entre em `http://192.168.4.1:8080`. Na primeira vez num projeto que usa Wi-Fi, ligue uma vez
+  normalmente para o depurador guardar a rede.
 - **Pontos de log:** até 16 endereços; as variáveis registradas são globais ou `static` na RAM interna,
   de até 8 bytes cada (32 no total). Se uma linha passar muito rápido, os registros mais antigos
   são sobrescritos antes da página buscar (ela avisa quantos perdeu). Gastam uns 7 kB de RAM.

@@ -54,6 +54,7 @@ typedef struct {
 static __NOINIT_ATTR trail_t s_trail;
 static trail_t *s_trail_last;                    /* copia do caminho de antes do reset (ou NULL) */
 static DRAM_ATTR volatile bool s_trail_on;
+static DRAM_ATTR volatile bool s_stop_any;   /* parar no inicio: armado no boot, consumido na 1a parada */
 
 static DRAM_ATTR uint32_t s_fbp[WEBDBG_MAX_FBP];
 static DRAM_ATTR volatile int s_fbp_count;
@@ -79,7 +80,7 @@ IRAM_ATTR NOINSTR void webdbg_trace_pc_slow(uint32_t site, uint32_t sp, const ui
 /* chamado com s_mux tomado, ou onde a corrida nao importa */
 static inline void hot_update(void)
 {
-    webdbg_hot = (s_trail_on ? HOT_TRAIL : 0) | ((s_fbp_count || s_step_count || s_lp_count || s_cov_on) ? HOT_SLOW : 0);
+    webdbg_hot = (s_trail_on ? HOT_TRAIL : 0) | ((s_fbp_count || s_step_count || s_lp_count || s_cov_on || s_stop_any) ? HOT_SLOW : 0);
 }
 
 static inline __attribute__((always_inline)) uint32_t cur_sp(void)
@@ -418,6 +419,23 @@ IRAM_ATTR NOINSTR static void cov_hit(uint32_t site)
     s_cov_full = true;
 }
 
+/* Parar no inicio: so a loopTask (onde o Arduino roda o setup), e uma vez so. */
+IRAM_ATTR NOINSTR static bool boot_claim(void)
+{
+    if (xTaskGetSchedulerState() != taskSCHEDULER_RUNNING || strcmp(pcTaskGetName(NULL), "loopTask") != 0) {
+        return false;
+    }
+    bool mine = false;
+    taskENTER_CRITICAL(&s_mux);
+    if (s_stop_any) {
+        s_stop_any = false;
+        hot_update();
+        mine = true;
+    }
+    taskEXIT_CRITICAL(&s_mux);
+    return mine;
+}
+
 /* Parte lenta do gancho (algo ligado). site: endereco do bloco; sp: ponteiro de pilha no gancho
  * (Xtensa) ou de quem chamou (RISC-V); sregs: s0..s11 de quem chamou (RISC-V) ou NULL. */
 IRAM_ATTR NOINSTR void webdbg_trace_pc_slow(uint32_t site, uint32_t sp, const uint32_t *sregs)
@@ -433,6 +451,10 @@ IRAM_ATTR NOINSTR void webdbg_trace_pc_slow(uint32_t site, uint32_t sp, const ui
     }
     if (s_cov_on) {
         cov_hit(site);
+    }
+    if (s_stop_any && !xPortInIsrContext() && boot_claim()) {
+        pause_here(site, 0, sp, WEBDBG_STEP_BOOT, sregs);
+        return;
     }
     int step = s_step_count ? step_hit(site, sp) : 0;
     if (step || (s_fbp_count && fbp_enabled(site))) {
@@ -565,6 +587,14 @@ void webdbg_trail_boot(void)
     memset(&s_trail, 0, sizeof(s_trail));
     s_trail.magic = TRAIL_MAGIC;
     webdbg_trail_enable(WEBDBG_TRAIL);
+}
+
+void webdbg_boot_stop_arm(void)
+{
+    taskENTER_CRITICAL(&s_mux);
+    s_stop_any = true;
+    hot_update();
+    taskEXIT_CRITICAL(&s_mux);
 }
 
 bool webdbg_trail_on(void)

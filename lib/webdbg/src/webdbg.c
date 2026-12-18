@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs.h"
 #include "webdbg_priv.h"
 #if !configUSE_TRACE_FACILITY
 #include "freertos/task_snapshot.h"
@@ -45,6 +46,47 @@ int webdbg_task_list(TaskHandle_t *out, int max)
     free(snap);
 #endif
     return n;
+}
+
+/* ---- parar no inicio (configuracao na NVS, namespace "webdbg", chave "start") ---- */
+int webdbg_bootstop_get(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (nvs_open("webdbg", NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, "start", &v);
+        nvs_close(h);
+    }
+    return v;
+}
+
+esp_err_t webdbg_bootstop_set(int mode)
+{
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("webdbg", NVS_READWRITE, &h);
+    if (e != ESP_OK) {
+        return e;
+    }
+    e = nvs_set_u8(h, "start", (uint8_t)mode);
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    return e;
+}
+
+bool webdbg_bootstop_take(void)
+{
+#ifdef WEBDBG_STOP_AT_START
+    if (WEBDBG_STOP_AT_START) {
+        return true;
+    }
+#endif
+    int v = webdbg_bootstop_get();
+    if (v == 2) {
+        webdbg_bootstop_set(0);   /* "so no proximo boot": vale uma vez */
+    }
+    return v != 0;
 }
 
 /* A cada 500 ms grava na RTC o nome de cada tarefa e o tempo ligado, para a caixa-preta
@@ -101,6 +143,17 @@ esp_err_t webdbg_start(void)
 static void auto_task(void *arg)
 {
     webdbg_sampler_start();   /* ja amostra (e alimenta a caixa-preta) enquanto espera o Wi-Fi */
+    if (arg) {
+        /* Parado no inicio: o setup() nao vai ligar o Wi-Fi do projeto. Sobe a mesma rede que ele usou
+         * da ultima vez (guardada na NVS), com o depurador na mesma porta; sem nada guardado, a rede
+         * propria. Quando o setup() rodar, ele liga a rede igual e quem esta conectado nem percebe. */
+#if WEBDBG_WIFI_MODE == 0 || WEBDBG_WIFI_MODE == 1
+        start_mode(WEBDBG_WIFI_MODE);
+#else
+        start_mode(webdbg_wifi_early() ? 2 : 0);
+#endif
+        vTaskDelete(NULL);
+    }
 #if WEBDBG_WIFI_MODE == 3
     int mode = webdbg_wifi_decide(WEBDBG_AUTO_WAIT_MS);
 #else
@@ -110,13 +163,21 @@ static void auto_task(void *arg)
     }
 #endif
     start_mode(mode);
+    if (mode == 2) {
+        webdbg_wifi_save_net();   /* para o proximo boot parado no inicio subir a mesma rede */
+    }
     vTaskDelete(NULL);
 }
 
 void webdbg_autostart(void)
 {
     webdbg_trail_boot();   /* antes do setup(): o caminho de antes do reset ainda esta intacto */
-    xTaskCreatePinnedToCore(auto_task, "webdbg_auto", 4096, NULL, 2, NULL,
+    bool stop = webdbg_bootstop_take();
+    if (stop) {
+        webdbg_boot_stop_arm();   /* a loopTask para no comeco do setup() ate o "Continuar" */
+        printf("[webdbg] parado no inicio: abra a pagina e clique em Continuar\n");
+    }
+    xTaskCreatePinnedToCore(auto_task, "webdbg_auto", 4096, (void *)(uintptr_t)stop, 2, NULL,
                             WEBDBG_CORES > 1 ? WEBDBG_SERVER_CORE : 0);
 }
 #endif
