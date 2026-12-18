@@ -1,11 +1,12 @@
 /*
  * webdbg.h: depurador web que roda no proprio ESP32.
  *
- * Uso minimo:
+ * Uso minimo (Arduino):
  *     #include "webdbg.h"
- *     void app_main(void) { webdbg_start(); ... }
+ *     void setup() { webdbg_start(); ... }
  *
  * Depois abra a pagina (no modo AP: rede "ESP-DEBUG-xxxx", http://192.168.4.1).
+ * Opcoes (rede, senha, escrita...) ficam em webdbg_config.h e se mudam por build_flags.
  */
 #pragma once
 
@@ -45,7 +46,7 @@ typedef struct webdbg_point {
 
 #define DBG_POINT(nome)                                                                        \
     do {                                                                                       \
-        static webdbg_point_t _webdbg_pt = {.name = (nome), .file = __FILE__, .line = __LINE__}; \
+        static webdbg_point_t _webdbg_pt = {(nome), __FILE__, __LINE__};                       \
         webdbg_point_hit(&_webdbg_pt);                                                         \
     } while (0)
 

@@ -16,11 +16,11 @@ da memória (little-endian).
 | Comando | Parâmetros | Resposta |
 |---|---|---|
 | `info` | — | `chip`, `cores`, `arch` (`xtensa`/`riscv`), `idf`, `app`, `ver`, `built`, `elf_sha256`, `reset`, `reset_str`, `uptime_ms`, `tick_hz`, `heap_free`, `heap_min`, `heap_largest`, `net`, `write`, `samples_cap`, `bb` |
-| `tasks` | — | `total` (contador de tempo de execução), `tick`, `tasks[]` |
+| `tasks` | — | `tick`, `tasks[]` |
 | `samples` | `since: [seq0, seq1]` | `cores[]`: `first` (nº da 1ª amostra), `n`, `hex` (n × 24 dígitos) |
 | `read` | `addr`, `len` (≤ 1024) | `hex` |
 | `readm` | `items: [[addr, len], ...]` (≤ 64 itens, ≤ 4096 bytes no total) | `vals[]`: hex ou `null` se o endereço não puder ser lido |
-| `write` | `addr`, `hex` | — (só RAM de dados; desligável no menuconfig) |
+| `write` | `addr`, `hex` | — (só RAM de dados; desligável com `WEBDBG_ALLOW_WRITE=0`) |
 | `points` | — | `points[]`: `p` (id), `name`, `file`, `line`, `hits`, `en`, `paused` (nome da tarefa parada ou `null`) |
 | `point` | `p`, `en` | ativa/desativa o ponto |
 | `go` | `p` | solta a tarefa parada no ponto |
@@ -34,13 +34,15 @@ da memória (little-endian).
 | Campo | Significado |
 |---|---|
 | `h` | handle (endereço do TCB) |
-| `name`, `state`, `prio`, `base` | nome, estado (0 rodando, 1 pronta, 2 bloqueada, 3 suspensa, 4 apagada), prioridade atual e base |
+| `name`, `state`, `prio` | nome, estado (0 rodando, 1 pronta, 2 bloqueada, 3 suspensa, 4 apagada) e prioridade |
 | `aff` | núcleo fixo (-1 = qualquer) |
 | `on` | núcleo em que está rodando agora (-1 = não está) |
 | `stack` | menor sobra de pilha já registrada, em bytes |
-| `rt` | tempo de CPU acumulado (mesma unidade de `total`) |
 | `pc`, `ra` | onde está: amostra mais recente (se rodando) ou frame salvo na última troca de contexto |
 | `tf`, `tl`, `ta` | último `DBG_TRACE()`: arquivo, linha e há quantos ms |
+
+A CPU % de cada tarefa a página calcula pelas amostras (fração do último segundo em que cada
+tarefa estava rodando em cada núcleo), porque o Arduino 2.x não liga o contador de tempo do FreeRTOS.
 
 ### Amostras
 

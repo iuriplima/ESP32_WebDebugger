@@ -1,10 +1,10 @@
 /*
- * main.c: aplicacao de demonstracao do depurador web.
+ * demo.c: aplicacao de demonstracao do depurador web (em C para os nomes aparecerem limpos).
  *
  * Tres tarefas mexem em variaveis globais para voce acompanhar na pagina. Para testar o
  * "onde esta travado", escreva pela pagina na variavel g_demo_modo:
  *   1 = a tarefa "trabalho" entra num laco infinito em funcao_que_trava()
- *       (a amostragem mostra o laco ao vivo; depois de 10 s o watchdog reinicia o chip e a
+ *       (a amostragem mostra o laco ao vivo; depois de ~5 s o watchdog reinicia o chip e a
  *        caixa-preta mostra onde estava)
  *   2 = a tarefa "trabalho" escreve num ponteiro nulo (gera core dump; veja a aba Core dump)
  */
@@ -13,8 +13,10 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "demo.h"
 #include "webdbg.h"
 
 static const char *TAG = "demo";
@@ -32,7 +34,7 @@ volatile uint8_t g_demo_modo;   /* 0 normal, 1 trava, 2 crash */
 volatile vetor_t g_acel;
 volatile uint32_t g_historico[8];
 volatile uint32_t g_giros;      /* voltas do laco travado */
-char g_mensagem[32] = "ola do ESP32";
+volatile char g_mensagem[32] = "ola do ESP32";   /* tipo "str" na pagina; da para trocar o texto */
 
 static volatile uint32_t s_ciclos_sensor;   /* "static" tambem aparece (simbolo local no .elf) */
 
@@ -43,6 +45,7 @@ static void tarefa_contador(void *arg)
         DBG_TRACE();
         g_contador++;
         g_historico[g_contador % 8] = g_contador;
+        g_historico[1] = (uint32_t)g_mensagem[0];   /* usa a mensagem (senao o linker descarta) */
         g_led = !g_led;
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -93,7 +96,10 @@ static __attribute__((noinline)) uint32_t calcula_algo(uint32_t n)
 
 static void tarefa_trabalho(void *arg)
 {
+    /* vigiada pelo watchdog: se ficar presa, o chip reinicia e a caixa-preta mostra onde */
+    esp_task_wdt_add(NULL);
     for (;;) {
+        esp_task_wdt_reset();
         DBG_TRACE();
         if (g_demo_modo == 1) {
             funcao_que_trava();
@@ -105,14 +111,11 @@ static void tarefa_trabalho(void *arg)
     }
 }
 
-void app_main(void)
+void demo_start(void)
 {
-    ESP_ERROR_CHECK(webdbg_start());
-
     xTaskCreate(tarefa_contador, "contador", 3072, NULL, 3, NULL);
     xTaskCreate(tarefa_sensor, "sensor", 3072, NULL, 4, NULL);
     /* No ESP32 de dois nucleos o "trabalho" fica no nucleo 1, longe do servidor web (nucleo 0). */
-    xTaskCreatePinnedToCore(tarefa_trabalho, "trabalho", 3072, NULL, 5, NULL, configNUMBER_OF_CORES > 1 ? 1 : 0);
-
+    xTaskCreatePinnedToCore(tarefa_trabalho, "trabalho", 3072, NULL, 5, NULL, portNUM_PROCESSORS > 1 ? 1 : 0);
     ESP_LOGI(TAG, "demo rodando");
 }

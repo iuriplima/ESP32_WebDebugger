@@ -13,7 +13,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cJSON.h"
-#include "esp_app_desc.h"
 #include "esp_chip_info.h"
 #include "esp_core_dump.h"
 #include "esp_flash.h"
@@ -21,17 +20,31 @@
 #include "esp_http_server.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
-#include "esp_memory_utils.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "webdbg_priv.h"
+#if __has_include("esp_arduino_version.h")
+#include "esp_arduino_version.h"
+#endif
+#if WEBDBG_IDF5
+#include "esp_app_desc.h"
+#include "esp_memory_utils.h"
+#define webdbg_app_desc() esp_app_get_description()
+#define webdbg_app_sha(d, n) esp_app_get_elf_sha256(d, n)
+#else
+#include "esp_ota_ops.h"
+#include "soc/soc_memory_types.h"
+#define webdbg_app_desc() esp_ota_get_app_description()
+#define webdbg_app_sha(d, n) esp_ota_get_app_elf_sha256(d, n)
+#endif
 
 static const char *TAG = "webdbg";
 
-extern const char index_html_start[] asm("_binary_index_html_start");
-extern const char index_html_end[] asm("_binary_index_html_end");
+/* pagina gerada por scripts/embed_web.py */
+extern const char webdbg_index_html[];
+extern const size_t webdbg_index_html_len;
 
 #define MAX_READ      1024   /* bytes por leitura */
 #define MAX_READ_SUM  4096   /* bytes somados num "readm" */
@@ -213,9 +226,9 @@ static void cmd_info(int id, sb_t *o)
 {
     esp_chip_info_t ci;
     esp_chip_info(&ci);
-    const esp_app_desc_t *d = esp_app_get_description();
+    const esp_app_desc_t *d = webdbg_app_desc();
     char sha[65] = {0};
-    esp_app_get_elf_sha256(sha, sizeof(sha));
+    webdbg_app_sha(sha, sizeof(sha));
     esp_reset_reason_t rr = esp_reset_reason();
 
     sb_printf(o, "{\"id\":%d,\"ok\":true,\"chip\":\"%s\",\"cores\":%d,\"rev\":%d,", id, CONFIG_IDF_TARGET,
@@ -227,11 +240,23 @@ static void cmd_info(int id, sb_t *o)
 #endif
     sb_printf(o, "\"idf\":");
     sb_str(o, esp_get_idf_version());
-    sb_printf(o, ",\"app\":");
-    sb_str(o, d->project_name);
-    sb_printf(o, ",\"ver\":");
-    sb_str(o, d->version);
-    sb_printf(o, ",\"built\":\"%s %s\",\"elf_sha256\":\"%s\",", d->date, d->time, sha);
+    if (strcmp(d->project_name, "arduino-lib-builder") == 0) {
+        /* No Arduino a descricao vem pre-compilada e e igual em todo projeto; mostra a versao do core.
+         * A identidade do build fica no elf_sha256, que e unico. */
+#ifdef ESP_ARDUINO_VERSION_MAJOR
+        sb_printf(o, ",\"app\":\"Arduino-ESP32 %d.%d.%d\",\"ver\":\"\"", ESP_ARDUINO_VERSION_MAJOR,
+                  ESP_ARDUINO_VERSION_MINOR, ESP_ARDUINO_VERSION_PATCH);
+#else
+        sb_printf(o, ",\"app\":\"Arduino-ESP32\",\"ver\":\"\"");
+#endif
+        sb_printf(o, ",\"built\":\"%s %s\",\"elf_sha256\":\"%s\",", __DATE__, __TIME__, sha);
+    } else {
+        sb_printf(o, ",\"app\":");
+        sb_str(o, d->project_name);
+        sb_printf(o, ",\"ver\":");
+        sb_str(o, d->version);
+        sb_printf(o, ",\"built\":\"%s %s\",\"elf_sha256\":\"%s\",", d->date, d->time, sha);
+    }
     sb_printf(o, "\"reset\":%d,\"reset_str\":\"%s\",\"uptime_ms\":%" PRIu64 ",\"tick_hz\":%d,", (int)rr,
               reset_reason_str(rr), (uint64_t)(esp_timer_get_time() / 1000), configTICK_RATE_HZ);
     sb_printf(o, "\"heap_free\":%u,\"heap_min\":%u,\"heap_largest\":%u,",
@@ -240,57 +265,60 @@ static void cmd_info(int id, sb_t *o)
               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     sb_printf(o, "\"net\":");
     sb_str(o, webdbg_wifi_desc());
-    sb_printf(o, ",\"write\":%s,\"samples_cap\":%u,\"bb\":%s}", CONFIG_WEBDBG_ALLOW_WRITE ? "true" : "false",
+    sb_printf(o, ",\"write\":%s,\"samples_cap\":%u,\"bb\":%s}", WEBDBG_ALLOW_WRITE ? "true" : "false",
               (unsigned)webdbg_sampler_capacity(), webdbg_blackbox()->valid ? "true" : "false");
 }
 
 static void cmd_tasks(int id, sb_t *o)
 {
-    UBaseType_t cap = uxTaskGetNumberOfTasks() + 4;
-    TaskStatus_t *st = malloc(cap * sizeof(TaskStatus_t));
-    if (!st) {
+    TaskHandle_t *tasks = malloc(WEBDBG_MAX_TASKS * sizeof(TaskHandle_t));
+    if (!tasks) {
         reply_err(o, id, "sem memoria");
         return;
     }
-    configRUN_TIME_COUNTER_TYPE total = 0;
-    UBaseType_t n = uxTaskGetSystemState(st, cap, &total);
+    int n = webdbg_task_list(tasks, WEBDBG_MAX_TASKS);
     uint32_t now = xTaskGetTickCount();
 
-    sb_printf(o, "{\"id\":%d,\"ok\":true,\"total\":%" PRIu32 ",\"tick\":%" PRIu32 ",\"tasks\":[", id,
-              (uint32_t)total, now);
-    for (UBaseType_t i = 0; i < n; i++) {
-        const TaskStatus_t *t = &st[i];
+    /* CPU % por tarefa a pagina calcula pela amostragem (nao depende de configGENERATE_RUN_TIME_STATS) */
+    sb_printf(o, "{\"id\":%d,\"ok\":true,\"tick\":%" PRIu32 ",\"tasks\":[", id, now);
+    for (int i = 0; i < n; i++) {
+        TaskHandle_t h = tasks[i];
         int on = -1;
         for (int c = 0; c < WEBDBG_CORES; c++) {
-            if (webdbg_running_task(c) == t->xHandle) {
+            if (webdbg_running_task(c) == (void *)h) {
                 on = c;
             }
         }
         uint32_t pc = 0, ra = 0;
         if (on >= 0) {
             webdbg_sample_t s;
-            if (webdbg_sampler_last(on, &s) && s.task == (uint32_t)t->xHandle) {
+            if (webdbg_sampler_last(on, &s) && s.task == (uint32_t)h) {
                 pc = s.pc;
                 ra = s.ra;
             }
         } else {
-            webdbg_task_saved_pc(t->xHandle, &pc, &ra);
+            webdbg_task_saved_pc(h, &pc, &ra);
         }
-#if configNUMBER_OF_CORES > 1
-        int aff = (t->xCoreID == tskNO_AFFINITY) ? -1 : (int)t->xCoreID;
+#if WEBDBG_CORES > 1
+#if WEBDBG_IDF5
+        BaseType_t core_id = xTaskGetCoreID(h);
+#else
+        BaseType_t core_id = xTaskGetAffinity(h);
+#endif
+        int aff = (core_id == tskNO_AFFINITY) ? -1 : (int)core_id;
 #else
         int aff = 0;
 #endif
-        sb_printf(o, "%s{\"h\":%" PRIu32 ",\"name\":", i ? "," : "", (uint32_t)t->xHandle);
-        sb_str(o, t->pcTaskName);
-        sb_printf(o, ",\"state\":%d,\"prio\":%u,\"base\":%u,\"aff\":%d,\"on\":%d,\"stack\":%u,\"rt\":%" PRIu32
-                     ",\"pc\":%" PRIu32 ",\"ra\":%" PRIu32,
-                  (int)t->eCurrentState, (unsigned)t->uxCurrentPriority, (unsigned)t->uxBasePriority, aff, on,
-                  (unsigned)t->usStackHighWaterMark, (uint32_t)t->ulRunTimeCounter, pc, ra);
+        sb_printf(o, "%s{\"h\":%" PRIu32 ",\"name\":", i ? "," : "", (uint32_t)h);
+        sb_str(o, pcTaskGetName(h));
+        sb_printf(o, ",\"state\":%d,\"prio\":%u,\"aff\":%d,\"on\":%d,\"stack\":%u,\"pc\":%" PRIu32
+                     ",\"ra\":%" PRIu32,
+                  (int)eTaskGetState(h), (unsigned)uxTaskPriorityGet(h), aff, on,
+                  (unsigned)uxTaskGetStackHighWaterMark(h), pc, ra);
         const char *file;
         int line;
         uint32_t tick;
-        if (webdbg_trace_get(t->xHandle, &file, &line, &tick)) {
+        if (webdbg_trace_get(h, &file, &line, &tick)) {
             sb_printf(o, ",\"tf\":");
             sb_str(o, base_name(file));
             sb_printf(o, ",\"tl\":%d,\"ta\":%" PRIu32, line, (uint32_t)((now - tick) * portTICK_PERIOD_MS));
@@ -298,7 +326,7 @@ static void cmd_tasks(int id, sb_t *o)
         sb_putc(o, '}');
     }
     sb_printf(o, "]}");
-    free(st);
+    free(tasks);
 }
 
 /* {"cmd":"samples","since":[s0,s1]} -> por nucleo: seq atual, numero da 1a amostra e as amostras
@@ -385,8 +413,8 @@ static int hexval(char c)
 
 static void cmd_write(int id, const cJSON *rq, sb_t *o)
 {
-#if !CONFIG_WEBDBG_ALLOW_WRITE
-    reply_err(o, id, "escrita desativada no menuconfig (WEBDBG_ALLOW_WRITE)");
+#if !WEBDBG_ALLOW_WRITE
+    reply_err(o, id, "escrita desativada no firmware (WEBDBG_ALLOW_WRITE=0)");
 #else
     uint32_t addr = (uint32_t)jnum(rq, "addr", 0);
     const cJSON *h = cJSON_GetObjectItemCaseSensitive(rq, "hex");
@@ -624,7 +652,7 @@ static esp_err_t index_handler(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
-    return httpd_resp_send(req, index_html_start, index_html_end - index_html_start - 1);
+    return httpd_resp_send(req, webdbg_index_html, webdbg_index_html_len);
 }
 
 static esp_err_t coredump_handler(httpd_req_t *req)
@@ -661,8 +689,8 @@ esp_err_t webdbg_server_start(void)
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
     cfg.max_open_sockets = 4;
-#if configNUMBER_OF_CORES > 1
-    cfg.core_id = CONFIG_WEBDBG_SERVER_CORE;
+#if WEBDBG_CORES > 1
+    cfg.core_id = WEBDBG_SERVER_CORE;
 #endif
     esp_err_t err = httpd_start(&s_srv, &cfg);
     if (err != ESP_OK) {

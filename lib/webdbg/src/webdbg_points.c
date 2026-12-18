@@ -13,7 +13,7 @@ typedef struct {
     uint32_t tick;
 } trace_t;
 
-static trace_t s_tr[CONFIG_WEBDBG_MAX_TASKS];
+static trace_t s_tr[WEBDBG_MAX_TASKS];
 static portMUX_TYPE s_tr_mux = portMUX_INITIALIZER_UNLOCKED;
 
 void webdbg_trace_here(const char *file, int line)
@@ -24,7 +24,7 @@ void webdbg_trace_here(const char *file, int line)
     int oldest = 0;
 
     taskENTER_CRITICAL(&s_tr_mux);
-    for (int i = 0; i < CONFIG_WEBDBG_MAX_TASKS; i++) {
+    for (int i = 0; i < WEBDBG_MAX_TASKS; i++) {
         if (s_tr[i].task == t) {
             slot = i;
             break;
@@ -50,7 +50,7 @@ bool webdbg_trace_get(void *task, const char **file, int *line, uint32_t *tick)
 {
     bool found = false;
     taskENTER_CRITICAL(&s_tr_mux);
-    for (int i = 0; i < CONFIG_WEBDBG_MAX_TASKS; i++) {
+    for (int i = 0; i < WEBDBG_MAX_TASKS; i++) {
         if (s_tr[i].task == task) {
             *file = s_tr[i].file;
             *line = s_tr[i].line;

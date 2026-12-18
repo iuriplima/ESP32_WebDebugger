@@ -1,6 +1,4 @@
 .pio/
 .vscode/
-sdkconfig.*
-!sdkconfig.defaults
-managed_components/
-dependencies.lock
+# gerado por scripts/embed_web.py
+lib/webdbg/src/webdbg_index_html.c

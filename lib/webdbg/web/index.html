@@ -224,20 +224,69 @@ const Core = (() => {
     if (!symtab) throw new Error('ELF sem tabela de símbolos');
     const strtab = sh[symtab.link];
     const funcs = [], objs = [];
+    let app = null;
     for (let o = symtab.off; o + 16 <= symtab.off + symtab.size; o += 16) {
       const nameOff = dv.getUint32(o, le), value = dv.getUint32(o + 4, le), size = dv.getUint32(o + 8, le);
       const info = u8[o + 12], shndx = dv.getUint16(o + 14, le);
       const type = info & 15, bind = info >> 4;
       if (!size || !nameOff || shndx === 0 || shndx >= 0xff00) continue;
       if (type !== 1 && type !== 2) continue;
-      const n = str(strtab.off + nameOff);
+      const n = demangle(str(strtab.off + nameOff));
       if (type === 2) funcs.push({ n, a: value, s: size });
       else objs.push({ n, a: value, s: size, l: bind === 0 ? 1 : 0, sec: secs[shndx] || '' });
+      if (n === 'esp_app_desc' && size >= 144) app = readAppDesc(u8, sh[shndx], value);
     }
     funcs.sort((x, y) => x.a - y.a);
     objs.sort((x, y) => x.n < y.n ? -1 : x.n > y.n ? 1 : 0);
     const arch = machine === 94 ? 'xtensa' : machine === 243 ? 'riscv' : 'm' + machine;
-    return { arch, funcs, objs };
+    return { arch, funcs, objs, app };
+  }
+
+  /* esp_app_desc_t gravado no .elf: versao, projeto, hora e data da compilacao. Serve para conferir
+   * se o .elf e o do firmware gravado (o build Arduino nao grava o SHA do .elf na imagem). */
+  function readAppDesc(u8, sec, addr) {
+    if (!sec || sec.type === 8) return null;   /* SHT_NOBITS: sem conteudo no arquivo */
+    const o = sec.off + (addr - sec.addr);
+    const dv = new DataView(u8.buffer, u8.byteOffset);
+    if (o < 0 || o + 144 > u8.length || dv.getUint32(o, true) !== 0xabcd5432) return null;
+    const cstr = (p, n) => { let s = ''; for (let i = 0; i < n && u8[p + i]; i++) s += String.fromCharCode(u8[p + i]); return s; };
+    return { ver: cstr(o + 16, 32), name: cstr(o + 48, 32), time: cstr(o + 80, 16), date: cstr(o + 96, 16), idf: cstr(o + 112, 32) };
+  }
+
+  /* Nomes C++ simples (_Z8loopTaskPv -> loopTask, _ZN6Stream4readEv -> Stream::read).
+   * Casos que este leitor nao entende (templates, operadores, std::) ficam como estao. */
+  function demangle(n) {
+    if (n.length < 3 || n[0] !== '_' || n[1] !== 'Z') return n;
+    let i = 2;
+    const parts = [];
+    const ident = () => {
+      let j = i;
+      while (j < n.length && n[j] >= '0' && n[j] <= '9') j++;
+      if (j === i) return null;
+      const len = +n.slice(i, j);
+      if (j + len > n.length) return null;
+      i = j + len;
+      return n.substr(j, len);
+    };
+    if (n[i] === 'L') i++;
+    if (n[i] === 'N') {
+      i++;
+      while (n[i] === 'K' || n[i] === 'V' || n[i] === 'r') i++;
+      while (i < n.length && n[i] !== 'E') {
+        const last = parts[parts.length - 1];
+        if (n[i] === 'C' && '123'.includes(n[i + 1])) { if (!last) return n; parts.push(last); i += 2; continue; }
+        if (n[i] === 'D' && '012'.includes(n[i + 1])) { if (!last) return n; parts.push('~' + last); i += 2; continue; }
+        const id = ident();
+        if (id === null) return n;
+        parts.push(id);
+      }
+      if (n[i] !== 'E') return n;
+    } else {
+      const id = ident();
+      if (id === null) return n;
+      parts.push(id);
+    }
+    return parts.join('::');
   }
 
   /* endereco -> {name, off} usando a lista de funcoes ordenada por endereco */
@@ -316,7 +365,7 @@ const Core = (() => {
     return { off: idx * sz, bytes: b };
   }
 
-  return { sha256hex, parseElf, makeSymbolizer, hexToBytes, bytesToHex, u32le, decodeSamples, TYPES, autoType, decodeValue, encodeValue };
+  return { sha256hex, parseElf, demangle, makeSymbolizer, hexToBytes, bytesToHex, u32le, decodeSamples, TYPES, autoType, decodeValue, encodeValue };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 /* ==CORE-FIM== */
@@ -416,26 +465,49 @@ async function pollInfo() {
 
 /* ---------------------------------------------------------------- .elf */
 function validSha(s) { return s && /^[0-9a-f]{64}$/.test(s) && !/^0+$/.test(s); }
+/* Identidade do firmware gravado: SHA do .elf (ESP-IDF) ou, no Arduino, projeto+versao+data. */
+function devKey() {
+  const i = St.info; if (!i) return null;
+  return validSha(i.elf_sha256) ? i.elf_sha256 : `${i.app}|${i.ver}|${i.built}`;
+}
+/* true = confere, false = e de outro build, null = nao da para saber */
+function elfMatches(elf, sha) {
+  const i = St.info; if (!i) return null;
+  if (validSha(i.elf_sha256) && sha) return sha === i.elf_sha256;
+  if (elf.app && elf.app.name === 'arduino-lib-builder') return null;   /* descricao generica do Arduino */
+  if (elf.app) return elf.app.name === i.app && elf.app.ver === i.ver && `${elf.app.date} ${elf.app.time}` === i.built;
+  return null;
+}
 function renderElfState() {
-  const dev = St.info && St.info.elf_sha256;
   let h;
   if (!St.sym) h = '<span class="warn">sem .elf: endereços sem nome</span>';
-  else if (!validSha(dev) || !St.elfSha) h = `<span class="ok">.elf carregado</span> <span class="mut">(${St.elf.funcs.length} funções, ${St.elf.objs.length} variáveis)</span>`;
-  else if (dev === St.elfSha) h = `<span class="ok">.elf confere com o firmware</span> <span class="mut">(${St.elf.funcs.length} funções, ${St.elf.objs.length} variáveis)</span>`;
-  else h = '<span class="bad">.elf DIFERENTE do firmware gravado: nomes podem estar errados</span>';
+  else {
+    const cnt = ` <span class="mut">(${St.elf.funcs.length} funções, ${St.elf.objs.length} variáveis)</span>`;
+    const m = elfMatches(St.elf, St.elfSha);
+    if (m === true) h = '<span class="ok">.elf confere com o firmware</span>' + cnt;
+    else if (m === false) h = '<span class="bad">.elf de OUTRO build (data/versão diferente do gravado): nomes podem estar errados</span>';
+    else h = '<span class="ok">.elf carregado</span> <span class="warn">(não deu para conferir)</span>' + cnt;
+  }
   $('helf').innerHTML = h;
   $('vnoelf').hidden = !!St.sym;
 }
 function useElf(elf, sha) {
   St.elf = elf; St.elfSha = sha; St.sym = Core.makeSymbolizer(elf.funcs);
   St.fnCache = new Map();
-  renderElfState(); renderSyms(); loadWatches();
+  loadWatches();
+  /* variaveis observadas: o endereco muda a cada build, entao procura de novo pelo nome */
+  let moved = false;
+  for (const w of watches) {
+    const o = elf.objs.find(x => x.n === w.n);
+    if (o && (o.a !== w.a || o.s !== w.s)) { w.a = o.a; w.s = o.s; w.hist = []; moved = true; }
+  }
+  if (moved) { saveWatches(); renderWatchTable(); }
+  renderElfState(); renderSyms();
 }
 function tryCachedSymbols() {
-  const dev = St.info && St.info.elf_sha256;
-  if (!validSha(dev)) return;
-  const c = LS.get('webdbg.elf.' + dev, null);
-  if (c) useElf(c, dev);
+  const k = devKey(); if (!k) return;
+  const c = LS.get('webdbg.elf.' + k, null);
+  if (c) useElf(c.elf, c.sha);
 }
 $('elfin').onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
@@ -445,9 +517,8 @@ $('elfin').onchange = async e => {
     const elf = Core.parseElf(buf);
     const sha = Core.sha256hex(new Uint8Array(buf));
     useElf(elf, sha);
-    if (validSha(St.info && St.info.elf_sha256) && sha === St.info.elf_sha256) {
-      if (!LS.set('webdbg.elf.' + sha, elf)) console.warn('símbolos grandes demais para guardar no navegador');
-    }
+    /* guarda os simbolos no navegador para nao precisar carregar de novo enquanto o firmware for o mesmo */
+    if (elfMatches(elf, sha) === true && !LS.set('webdbg.elf.' + devKey(), { elf, sha })) console.warn('símbolos grandes demais para guardar no navegador');
   } catch (err) { $('helf').innerHTML = '<span class="bad">erro no .elf: ' + esc(err.message) + '</span>'; }
   e.target.value = '';
 };
@@ -529,7 +600,14 @@ async function pollTasks() {
   const r = await rq('tasks');
   for (const t of r.tasks) St.taskName.set(t.h, t.name);
   const prev = St.tasksPrev;
-  if (prev && r.total > prev.total) {
+  if (r.total === undefined) {
+    /* sem contador de tempo do FreeRTOS (Arduino 2.x): CPU vem da amostragem do ultimo segundo */
+    St.cpu = new Map();
+    for (let c = 0; c < St.samples.length; c++) {
+      const s = stats(c, 1000);
+      if (s.n) for (const [t, k] of s.byTask) St.cpu.set(t, (St.cpu.get(t) || 0) + 100 * k / s.n);
+    }
+  } else if (prev && r.total > prev.total) {
     const dt = r.total - prev.total;
     const pm = new Map(prev.tasks.map(t => [t.h, t.rt]));
     for (const t of r.tasks) if (pm.has(t.h)) St.cpu.set(t.h, 100 * ((t.rt - pm.get(t.h)) >>> 0) / dt);
@@ -563,7 +641,7 @@ function renderTasks(r) {
 
 /* ---------------------------------------------------------------- variaveis */
 let watches = [];
-const watchKey = () => 'webdbg.watch.' + (validSha(St.info && St.info.elf_sha256) ? St.info.elf_sha256 : 'x');
+const watchKey = () => 'webdbg.watch.' + (St.info ? St.info.app : 'x');   /* por projeto: sobrevive a recompilacoes */
 function saveWatches() { LS.set(watchKey(), watches.map(w => ({ n: w.n, a: w.a, s: w.s, t: w.t }))); }
 function loadWatches() {
   const saved = LS.get(watchKey(), null);

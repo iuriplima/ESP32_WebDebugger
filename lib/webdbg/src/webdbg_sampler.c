@@ -3,7 +3,7 @@
  *
  * Como funciona: a cada tick do FreeRTOS (1 ms com CONFIG_FREERTOS_HZ=1000) um gancho roda dentro
  * da interrupcao do tick, em cada nucleo. Ao entrar numa interrupcao o FreeRTOS grava o SP da
- * tarefa interrompida em pxCurrentTCBs[nucleo]->pxTopOfStack (portasm.S: _frxt_int_enter no
+ * tarefa interrompida em pxCurrentTCB[nucleo]->pxTopOfStack (portasm.S: _frxt_int_enter no
  * Xtensa, rtos_int_enter no RISC-V). Esse SP aponta para o frame com os registradores salvos;
  * dali saem o PC interrompido e o endereco de retorno.
  *
@@ -16,7 +16,6 @@
  */
 #include <string.h>
 #include "esp_attr.h"
-#include "esp_cpu.h"
 #include "esp_freertos_hooks.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -26,11 +25,8 @@
 
 static const char *TAG = "webdbg";
 
-/* Definido em tasks.c (nao e exportado nos headers, mas e global: o port em assembly usa). */
-extern void *volatile pxCurrentTCBs[];
-
-#define RING_N   CONFIG_WEBDBG_SAMPLES
-#define BB_N     CONFIG_WEBDBG_BLACKBOX_SAMPLES
+#define RING_N   WEBDBG_SAMPLES
+#define BB_N     WEBDBG_BLACKBOX_SAMPLES
 #define BB_NAMES 24
 #define BB_MAGIC 0x57444242u   /* "WDBB" */
 
@@ -100,8 +96,8 @@ static inline __attribute__((always_inline)) void decode_frame(const uint32_t *f
 
 static void IRAM_ATTR tick_hook(void)
 {
-    int core = esp_cpu_get_core_id();
-    void *tcb = pxCurrentTCBs[core];
+    int core = xPortGetCoreID();
+    void *tcb = WEBDBG_CURRENT_TCB[core];
     if (tcb == NULL) {
         return;
     }
@@ -236,13 +232,13 @@ bool webdbg_sampler_last(int core, webdbg_sample_t *out)
 
 void *webdbg_running_task(int core)
 {
-    return pxCurrentTCBs[core];
+    return WEBDBG_CURRENT_TCB[core];
 }
 
 bool webdbg_task_saved_pc(void *task, uint32_t *pc, uint32_t *ra)
 {
     for (int c = 0; c < WEBDBG_CORES; c++) {
-        if (pxCurrentTCBs[c] == task) {
+        if (WEBDBG_CURRENT_TCB[c] == task) {
             return false;   /* rodando: o frame salvo e velho; usar a amostra do nucleo */
         }
     }
@@ -259,18 +255,18 @@ const webdbg_blackbox_t *webdbg_blackbox(void)
     return &s_prev;
 }
 
-void webdbg_blackbox_update(const TaskStatus_t *tasks, UBaseType_t n)
+void webdbg_blackbox_update(const TaskHandle_t *tasks, int n)
 {
-    uint32_t nn = n < BB_NAMES ? n : BB_NAMES;
+    uint32_t nn = n < BB_NAMES ? (uint32_t)n : BB_NAMES;
     for (uint32_t i = 0; i < nn; i++) {
         char tmp[16] = {0};
-        strncpy(tmp, tasks[i].pcTaskName, sizeof(tmp) - 1);
+        strncpy(tmp, pcTaskGetName(tasks[i]), sizeof(tmp) - 1);
         uint32_t w[4];
         memcpy(w, tmp, sizeof(w));
         for (int j = 0; j < 4; j++) {
             s_bb.names[i][j] = w[j];
         }
-        s_bb.name_tcb[i] = (uint32_t)tasks[i].xHandle;
+        s_bb.name_tcb[i] = (uint32_t)tasks[i];
     }
     s_bb.names_count = nn;
     s_bb.uptime_ms = (uint32_t)(esp_timer_get_time() / 1000);
