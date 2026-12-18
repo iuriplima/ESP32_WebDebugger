@@ -5,7 +5,7 @@
  * passa a conversar com este simulador em vez do websocket do ESP32. Os nomes, o codigo e os enderecos
  * sao os reais da demonstracao (symbols.json gerado do firmware.elf da demo); o comportamento das
  * tarefas e das variaveis e imitado aqui: contador, sensor, trabalho, loop do Arduino, ponto de parada
- * DBG_POINT no sensor, pontos de parada por linha, travamento (g_demo_modo = 1) e falha (= 2).
+ * DBG_POINT no sensor, pontos de parada por linha, passo a passo, travamento (g_demo_modo = 1) e falha (= 2).
  */
 (function () {
   'use strict';
@@ -19,7 +19,8 @@
   let boot = Date.now(), resetReason = 1, bb = null, coredump = null;
   let seq = [0, 0], lastT = [0, 0];
   let stuckSince = -1;
-  let fbp = [], stops = [], nextHit = {};
+  let fbp = [], stops = [], nextHit = {}, walking = [], stopSeq = 0;
+  const SITEINFO = new Map(), LINESITE = new Map(), FNLINES = {}, FNTXT = {};   /* endereco <-> funcao e linha */
   const point = { p: 0x3ffc8000, name: 'sensor: depois da leitura', file: 'demo.c', path: 'src/demo.c', line: 64, hits: 0, en: false, paused: null, lastT: 0 };
   const lines = {};
   const C = {};   /* enderecos de retorno das chamadas feitas por tarefa_trabalho (a linha certa na pilha) */
@@ -74,16 +75,53 @@
     resetReason = reason;
     boot = Date.now();
     seq = [0, 0]; lastT = [0, 0];
-    stuckSince = -1; fbp = []; stops = []; nextHit = {};
+    stuckSince = -1; fbp = []; stops = []; nextHit = {}; walking = [];
     point.hits = 0; point.paused = null; point.lastT = 0;
     initMem();
   }
 
   /* ---- simulacao: avanca ate "agora" -------------------------------------------------------------- */
   const paused = h => stops.some(s => s.h === h) || (point.paused && h === H.sensor);
-  function makeStop(site, task, bt) {
+  function makeStop(site, task, bt, step) {
     let i = 0; while (stops.some(s => s.i === i)) i++;
-    stops.push({ i, h: H[task], task, fn: site, caller: 0, since: up(), bt });
+    if (!step) walking = walking.filter(w => w.h !== H[task]);   /* caiu num ponto antes de chegar: fica so a parada */
+    stops.push({ i, h: H[task], task, fn: site, caller: 0, since: up(), bt, step: step || 0, n: ++stopSeq });
+  }
+
+  /* ---- passo a passo ----------------------------------------------------------------------------- */
+  /* Onde a tarefa para depois de um passo, seguindo o fluxo do demo.c: { fn, l, wait (ms), cond (modo) }
+   * ou null (nunca chega: a funcao nao volta, ou voltaria para codigo fora do projeto). */
+  const lnOf = (fn, text) => { const T = FNTXT[fn] || {}; return (FNLINES[fn] || []).find(l => (T[l] || '').includes(text)); };
+  function stepTarget(fn, l, mode) {
+    const m = modo(), tt = 'tarefa_trabalho', L = FNLINES[fn] || [];
+    const T = (f, line, wait, cond) => (line ? { fn: f, l: line, wait: wait || 0, cond } : null);
+    const back = {   /* continuacao em quem chamou, quando a funcao retorna */
+      calcula_algo: () => T(tt, lnOf(tt, 'esp_task_wdt_reset'), 20),
+      funcao_que_trava: () => T(tt, lnOf(tt, 'calcula_algo'), 0, mm => mm !== 1)
+    };
+    if (mode === 3) return back[fn] ? back[fn]() : null;
+    if (fn === tt) {
+      const callee = l === lnOf(tt, 'funcao_que_trava') ? 'funcao_que_trava' : l === lnOf(tt, 'calcula_algo') ? 'calcula_algo' : null;
+      if (mode === 1 && callee) return T(callee, (FNLINES[callee] || [])[0]);
+      if (l === lnOf(tt, 'esp_task_wdt_add')) return T(fn, lnOf(tt, 'esp_task_wdt_reset'));
+      if (l === lnOf(tt, 'esp_task_wdt_reset')) return T(fn, m === 1 ? lnOf(tt, 'funcao_que_trava') : lnOf(tt, '== 2'));
+      if (l === lnOf(tt, 'funcao_que_trava')) return back.funcao_que_trava();
+      if (l === lnOf(tt, '== 2')) return T(fn, m === 2 ? lnOf(tt, 'funcao_que_quebra') : lnOf(tt, 'calcula_algo'));
+      if (l === lnOf(tt, 'calcula_algo')) return T(fn, lnOf(tt, 'esp_task_wdt_reset'), 20);
+      return null;   /* funcao_que_quebra: a demo cai antes */
+    }
+    if (fn === 'calcula_algo') return l === L[L.length - 1] ? back.calcula_algo() : T(fn, l);   /* o laco roda 20000 vezes */
+    if (fn === 'funcao_que_trava') {
+      const cond = lnOf(fn, 'while'), body = lnOf(fn, 'g_giros'), last = L[L.length - 1];
+      if (l === cond) return m === 1 ? T(fn, body) : last > body ? T(fn, last) : back[fn]();
+      if (l === body) return T(fn, cond);
+      if (l === last && l > body) return back[fn]();
+      return T(fn, cond);   /* entrada */
+    }
+    if (fn === 'tarefa_contador') return T(fn, l, 100);
+    if (fn === '_Z4loopv') return T(fn, l, 1000);   /* loop() volta ao loopTask, que o chama de novo */
+    if (fn === 'tarefa_sensor') { const i = L.indexOf(l); return i + 1 < L.length ? T(fn, L[i + 1]) : T(fn, L[0], 50); }
+    return null;
   }
   function tick() {
     const t = up(), m = modo();
@@ -101,13 +139,23 @@
       if (n > 0) { point.hits += point.en ? 1 : n; if (point.en) point.paused = 'sensor'; }
       point.lastT = t;
     }
+    /* tarefas andando um passo: chegaram? */
+    for (const w of walking.slice()) {
+      const tg = w.target;
+      if (!tg || t < w.at || (tg.cond && !tg.cond(m)) || paused(w.h)) continue;
+      walking = walking.filter(x => x !== w);
+      const site = LINESITE.get(tg.fn + ':' + tg.l);
+      if (site) makeStop(site, w.task, [site, ...(SITES.get(site) ? SITES.get(site).bt : [])], w.mode);
+    }
     /* pontos de parada por linha: cada endereco ligado tem uma regra (tarefa, de quanto em quanto tempo) */
     for (const a of fbp) {
       const r = SITES.get(a);
       if (!r || stops.some(s => s.fn === a) || t < (nextHit[a] || 0) || paused(H[r.task]) || !r.when(m, t)) continue;
+      /* a tarefa esta andando um passo ate esta linha: no ESP o passo e conferido antes do ponto */
+      if (walking.some(w => w.h === H[r.task] && w.target && LINESITE.get(w.target.fn + ':' + w.target.l) === a)) continue;
       makeStop(a, r.task, [a, ...r.bt]);
     }
-    stops = stops.filter(s => fbp.includes(s.fn));   /* ponto desligado: a tarefa segue */
+    stops = stops.filter(s => s.step || fbp.includes(s.fn));   /* ponto desligado: a tarefa segue */
     updateVars();
   }
 
@@ -171,7 +219,7 @@
       case 'info': return { chip: 'esp32 (simulado)', cores: 2, rev: 3, arch: 'xtensa', idf: 'v4.4.7', app: 'Demonstracao', ver: '',
         built: '', elf_sha256: doc.sha, reset: resetReason, reset_str: RESET_STR[resetReason], uptime_ms: up(), tick_hz: 1000,
         heap_free: 214532 - rnd(2000), heap_min: 198012, heap_largest: 110580, net: 'demonstracao no navegador (ESP32 simulado)',
-        write: true, samples_cap: 512, bb: !!bb, fbp: true };
+        write: true, samples_cap: 512, bb: !!bb, fbp: true, step: true };
       case 'tasks': return tasks();
       case 'samples': return samples();
       case 'read': return { addr: a.addr, hex: readHex(a.addr, a.len) };
@@ -185,16 +233,27 @@
       }
       case 'points':
         return { points: [{ p: point.p, name: point.name, file: point.file, path: point.path, line: point.line, hits: point.hits, en: point.en, paused: point.paused }],
-          fbp, stops: stops.map(s => ({ i: s.i, h: s.h, task: s.task, fn: s.fn, caller: s.caller, ms: up() - s.since, bt: s.bt })) };
+          fbp, stops: stops.map(s => ({ i: s.i, h: s.h, task: s.task, fn: s.fn, caller: s.caller, ms: up() - s.since, step: s.step, canstep: true, n: s.n, bt: s.bt })),
+          steps: walking.map(w => ({ h: w.h, task: w.task, mode: w.mode, ms: up() - w.since })) };
       case 'point': point.en = !!a.en; if (!point.en) point.paused = null; return {};
       case 'go': point.paused = null; point.lastT = up(); return {};
-      case 'fbp': fbp = (a.set || []).slice(0, 32); stops = stops.filter(s => fbp.includes(s.fn)); return { n: fbp.length, max: 32 };
+      case 'fbp': fbp = (a.set || []).slice(0, 32); stops = stops.filter(s => s.step || fbp.includes(s.fn)); return { n: fbp.length, max: 32 };
       case 'fgo': {
         const done = a.i < 0 ? stops : stops.filter(s => s.i === a.i);
         for (const s of done) nextHit[s.fn] = up() + (SITES.get(s.fn) ? SITES.get(s.fn).every : 20);
         stops = stops.filter(s => !done.includes(s));
         return {};
       }
+      case 'fstep': {
+        const st = stops.find(x => x.i === a.i), inf = st && SITEINFO.get(st.fn);
+        if (!st || !(a.mode >= 1 && a.mode <= 3)) throw new Error('essa parada nao aceita passo');
+        const tg = inf ? stepTarget(inf.fn, inf.l, a.mode) : null;
+        nextHit[st.fn] = up() + (SITES.get(st.fn) ? SITES.get(st.fn).every : 20);
+        stops = stops.filter(x => x !== st);
+        walking.push({ h: st.h, task: st.task, mode: a.mode, since: up(), target: tg, at: up() + (tg ? tg.wait : 0) });
+        return {};
+      }
+      case 'fstepx': walking = walking.filter(w => a.h && w.h !== a.h); return {};
       case 'blackbox': return bb || { valid: false };
       case 'coredump': return coredump || { present: false, why: 'ESP_ERR_NOT_FOUND' };
       case 'coredump_erase': coredump = null; return {};
@@ -211,6 +270,10 @@
     const bp = d.bp || [];
     for (let i = 0; i + 2 < bp.length; i += 3) {
       const a = bp[i], txt = (d.src[bp[i + 1]] || '').split(/\r?\n/)[bp[i + 2] - 1] || '', fn = fnAt(a - 1);
+      SITEINFO.set(a, { fn, l: bp[i + 2] });
+      if (!LINESITE.has(fn + ':' + bp[i + 2])) LINESITE.set(fn + ':' + bp[i + 2], a);
+      (FNLINES[fn] = FNLINES[fn] || []).push(bp[i + 2]);
+      (FNTXT[fn] = FNTXT[fn] || {})[bp[i + 2]] = txt;
       const R = (task, every, when, bt) => SITES.set(a, { task, every, when, bt });
       const always = () => true, normal = m => m === 0;
       if (fn === 'tarefa_contador') R('contador', 100, always, [fa('vPortTaskWrapper', 8)]);
@@ -226,6 +289,7 @@
       } else if (fn === '_Z4loopv') R('loopTask', 1000, always, [fa('_Z8loopTaskPv', 23)]);
       /* setup, demo_start, funcao_que_quebra: so rodam uma vez (ou derrubam a demo) */
     }
+    for (const fn in FNLINES) FNLINES[fn] = [...new Set(FNLINES[fn])].sort((x, y) => x - y);
   }
 
   const ready = fetch('symbols.json').then(r => r.json()).then(d => {
@@ -270,7 +334,7 @@
     note.className = 'alert';
     note.style.cssText = 'background:var(--accbg);border-color:var(--acc)';
     note.innerHTML = '<b>Demonstração</b> com um ESP32 simulado no navegador (nomes, código e endereços reais da demo). ' +
-      'Experimente: na aba <b>Código</b>, clique no ○ de qualquer linha (dentro de <code>calcula_algo</code>, de <code>tarefa_trabalho</code>, do <code>loop</code>…); na aba <b>Variáveis</b>, procure ' +
+      'Experimente: na aba <b>Código</b>, clique no ○ de qualquer linha (dentro de <code>calcula_algo</code>, de <code>tarefa_trabalho</code>, do <code>loop</code>…) e, com a tarefa parada, ande com <b>Próxima linha</b> (F10), <b>Entrar</b> (F11) e <b>Sair</b> (Shift+F11); na aba <b>Variáveis</b>, procure ' +
       '<code>g_demo_modo</code> e mude para <b>1</b> (a tarefa trava e, 5 s depois, o "watchdog" reinicia) ou <b>2</b> (falha com core dump). ' +
       'Para usar de verdade, ponha a biblioteca no seu projeto: <a href="https://github.com/iuriplima/ESP32_WebDebugger#como-colocar-no-seu-projeto">como fazer</a>.';
     main.insertBefore(note, main.firstChild);
