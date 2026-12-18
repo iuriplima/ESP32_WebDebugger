@@ -24,6 +24,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "webdbg_priv.h"
+#include "esp_heap_caps.h"
 #if __XTENSA__
 #include "esp_debug_helpers.h"
 #include "xtensa/hal.h"
@@ -53,13 +54,17 @@ static DRAM_ATTR volatile int s_lp_count;
 static DRAM_ATTR webdbg_logrec_t s_log[WEBDBG_LOG_N];
 static DRAM_ATTR volatile uint32_t s_log_seq;
 static DRAM_ATTR portMUX_TYPE s_logmux = portMUX_INITIALIZER_UNLOCKED;
+static DRAM_ATTR uint32_t *volatile s_cov;   /* pares (endereco, contagem); endereco 0 = livre */
+static DRAM_ATTR uint32_t s_cov_mask, s_cov_shift;
+static DRAM_ATTR volatile bool s_cov_on, s_cov_full;
+static DRAM_ATTR portMUX_TYPE s_covmux = portMUX_INITIALIZER_UNLOCKED;
 
 IRAM_ATTR NOINSTR void webdbg_trace_pc_slow(uint32_t site, uint32_t sp, const uint32_t *sregs);
 
 /* chamado com s_mux tomado, ou onde a corrida nao importa */
 static inline void hot_update(void)
 {
-    webdbg_hot = (s_fbp_count || s_step_count || s_lp_count) ? 1 : 0;
+    webdbg_hot = (s_fbp_count || s_step_count || s_lp_count || s_cov_on) ? 1 : 0;
 }
 
 static inline __attribute__((always_inline)) uint32_t cur_sp(void)
@@ -342,6 +347,36 @@ IRAM_ATTR NOINSTR static void lp_hit(uint32_t site)
     }
 }
 
+/* Cobertura: soma 1 na contagem do bloco (tabela de espalhamento com sondagem linear). A posicao e
+ * tomada com trava so na primeira vez; a soma nao tem trava: dois nucleos ao mesmo tempo podem perder
+ * uma contagem (a pagina diz que e aproximada). */
+IRAM_ATTR NOINSTR static void cov_hit(uint32_t site)
+{
+    uint32_t *t = s_cov;
+    uint32_t h = (site * 2654435761u) >> s_cov_shift;
+    for (uint32_t i = 0; i <= s_cov_mask; i++) {
+        uint32_t *e = &t[2 * ((h + i) & s_cov_mask)];
+        uint32_t v = e[0];
+        if (v == site) {
+            e[1]++;
+            return;
+        }
+        if (v == 0) {
+            portENTER_CRITICAL_SAFE(&s_covmux);
+            if (e[0] == 0) {
+                e[0] = site;
+            }
+            bool mine = e[0] == site;
+            portEXIT_CRITICAL_SAFE(&s_covmux);
+            if (mine) {
+                e[1]++;
+                return;
+            }
+        }
+    }
+    s_cov_full = true;
+}
+
 /* Parte lenta do gancho (algo ligado). site: endereco do bloco; sp: ponteiro de pilha no gancho
  * (Xtensa) ou de quem chamou (RISC-V); sregs: s0..s11 de quem chamou (RISC-V) ou NULL. */
 IRAM_ATTR NOINSTR void webdbg_trace_pc_slow(uint32_t site, uint32_t sp, const uint32_t *sregs)
@@ -349,6 +384,9 @@ IRAM_ATTR NOINSTR void webdbg_trace_pc_slow(uint32_t site, uint32_t sp, const ui
     s_tpc_seen = true;
     if (s_lp_count) {
         lp_hit(site);
+    }
+    if (s_cov_on) {
+        cov_hit(site);
     }
     int step = s_step_count ? step_hit(site, sp) : 0;
     if (step || (s_fbp_count && fbp_enabled(site))) {
@@ -461,6 +499,73 @@ int webdbg_lp_set(const webdbg_lp_t *lp, int n)
     s_lp_count = n;
     hot_update();
     taskEXIT_CRITICAL(&s_mux);
+    return n;
+}
+
+int webdbg_cov_set(bool on, int hint, bool reset)
+{
+    static uint32_t size;
+    if (on && !s_cov) {
+        uint32_t n = 256;
+        while (n < (uint32_t)hint * 2 && n < 8192) {
+            n <<= 1;
+        }
+        uint32_t *t = NULL;
+        for (; n >= 256 && !t; n >>= 1) {
+            t = heap_caps_calloc(n * 2, sizeof(uint32_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            if (t) {
+                size = n;
+            }
+        }
+        if (!t) {
+            return 0;
+        }
+        int bits = 0;
+        while ((1u << bits) < size) {
+            bits++;
+        }
+        s_cov_mask = size - 1;
+        s_cov_shift = 32 - bits;
+        s_cov = t;
+    }
+    if (reset && s_cov) {
+        memset(s_cov, 0, size * 2 * sizeof(uint32_t));   /* corrida com o gancho so perde contagens */
+        s_cov_full = false;
+    }
+    taskENTER_CRITICAL(&s_mux);
+    s_cov_on = on && s_cov;
+    hot_update();
+    taskEXIT_CRITICAL(&s_mux);
+    return s_cov ? (int)size : 0;
+}
+
+bool webdbg_cov_on(void)
+{
+    return s_cov_on;
+}
+
+bool webdbg_cov_full(void)
+{
+    return s_cov_full;
+}
+
+int webdbg_cov_get(int from, uint32_t *pairs, int max, int *next)
+{
+    int n = 0;
+    uint32_t *t = s_cov;
+    if (!t) {
+        *next = -1;
+        return 0;
+    }
+    uint32_t i = from < 0 ? 0 : (uint32_t)from;
+    for (; i <= s_cov_mask && n < max; i++) {
+        if (t[2 * i]) {
+            pairs[2 * n] = t[2 * i];
+            pairs[2 * n + 1] = t[2 * i + 1];
+            n++;
+        }
+    }
+    *next = i > s_cov_mask ? -1 : (int)i;
     return n;
 }
 

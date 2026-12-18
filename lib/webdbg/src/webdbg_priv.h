@@ -151,6 +151,13 @@ int webdbg_lp_count(void);
 /* copia os registros de numero >= since (no maximo max); *next = proximo numero, *lost = perdidos */
 int webdbg_log_copy(uint32_t since, webdbg_logrec_t *out, int max, uint32_t *next, uint32_t *lost);
 
+/* cobertura: quantas vezes cada bloco rodou desde que ligou (tabela alocada na 1a vez, nunca liberada) */
+int webdbg_cov_set(bool on, int hint, bool reset);   /* devolve o tamanho da tabela (0 = sem memoria) */
+bool webdbg_cov_on(void);
+bool webdbg_cov_full(void);
+/* copia pares (endereco, contagem) a partir da posicao from; devolve quantos; *next = -1 no fim */
+int webdbg_cov_get(int from, uint32_t *pairs, int max, int *next);
+
 /* ---- webdbg_wifi.cpp ------------------------------------------------------------------------------ */
 /* modo: 0 AP proprio, 1 STA, 2 Wi-Fi do projeto (ver WEBDBG_WIFI_MODE) */
 esp_err_t webdbg_wifi_start(int mode);

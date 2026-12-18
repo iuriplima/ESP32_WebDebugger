@@ -6,7 +6,7 @@
  * sao os reais da demonstracao (symbols.json gerado do firmware.elf da demo); o comportamento das
  * tarefas e das variaveis e imitado aqui: contador, sensor, trabalho, loop do Arduino, ponto de parada
  * DBG_POINT no sensor, pontos de parada por linha, passo a passo, pausar e executar ate aqui, variaveis locais,
- * pontos de log, travamento (g_demo_modo = 1) e falha (= 2).
+ * pontos de log, cobertura (linhas que rodaram), travamento (g_demo_modo = 1) e falha (= 2).
  */
 (function () {
   'use strict';
@@ -22,6 +22,7 @@
   let stuckSince = -1;
   let fbp = [], stops = [], nextHit = {}, walking = [], stopSeq = 0;
   let lps = [], lpLast = {}, logRecs = [], logSeq = 0;   /* pontos de log e os registros (circular, 128) */
+  let covOn = false, covAcc = {}, covT = 0;                /* cobertura: passagens (fracionarias) por endereco */
   const SITEINFO = new Map(), LINESITE = new Map(), FNLINES = {}, FNTXT = {};   /* endereco <-> funcao e linha */
   const point = { p: 0x3ffc8000, name: 'sensor: depois da leitura', file: 'demo.c', path: 'src/demo.c', line: 64, hits: 0, en: false, paused: null, lastT: 0 };
   const lines = {};
@@ -111,7 +112,7 @@
     resetReason = reason;
     boot = Date.now();
     seq = [0, 0]; lastT = [0, 0];
-    stuckSince = -1; fbp = []; stops = []; nextHit = {}; walking = []; lps = []; logRecs = []; logSeq = 0;
+    stuckSince = -1; fbp = []; stops = []; nextHit = {}; walking = []; lps = []; logRecs = []; logSeq = 0; covOn = false; covAcc = {};
     point.hits = 0; point.paused = null; point.lastT = 0;
     initMem();
   }
@@ -200,6 +201,16 @@
       walking = walking.filter(x => x !== w);
       const site = LINESITE.get(tg.fn + ':' + tg.l);
       if (site) makeStop(site, w.task, [site, ...(SITES.get(site) ? SITES.get(site).bt : [])], w.mode);
+    }
+    /* cobertura: cada linha soma as passagens no ritmo da sua regra (o laco de calcula_algo, 20000 por volta) */
+    if (covOn) {
+      const dt = t - covT, laco = lnOf('calcula_algo', 'acc +=');
+      covT = t;
+      for (const [a, r] of SITES) {
+        if (paused(H[r.task]) || !r.when(m, t)) continue;
+        const inf = SITEINFO.get(a), mult = inf && inf.fn === 'calcula_algo' && inf.l === laco ? 20000 : 1;
+        covAcc[a] = (covAcc[a] || 0) + mult * dt / r.every;
+      }
     }
     /* pontos de log: cada passagem da tarefa pela linha vira um registro, sem parar */
     for (const lp of lps) {
@@ -327,6 +338,17 @@
         lps = set; lpLast = {};
         return { n: lps.length, max: 16 };
       }
+      case 'cov':
+        if (a.on && !covOn) covT = up();
+        covOn = !!a.on;
+        if (a.reset) covAcc = {};
+        return { on: covOn, size: 512, full: false };
+      case 'covget': {
+        const h32 = v => hex([v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24]);
+        let hx = '';
+        for (const a2 in covAcc) if (covAcc[a2] >= 1) hx += h32(+a2) + h32(Math.floor(covAcc[a2]));
+        return { on: covOn, full: false, next: -1, hex: hx };
+      }
       case 'lplog': {
         const first = logSeq - logRecs.length;
         let since = a.since || 0;
@@ -422,7 +444,7 @@
     note.className = 'alert';
     note.style.cssText = 'background:var(--accbg);border-color:var(--acc)';
     note.innerHTML = '<b>Demonstração</b> com um ESP32 simulado no navegador (nomes, código e endereços reais da demo). ' +
-      'Experimente: na aba <b>Tarefas</b>, pause a <code>trabalho</code> no ⏸; na aba <b>Código</b>, clique no ○ de qualquer linha e, com a tarefa parada, ande com <b>Próxima linha</b> (F10), <b>Entrar</b> (F11) e <b>Sair</b> (Shift+F11), ou clique com o botão direito numa linha: <b>Executar até aqui</b> ou <b>Ponto de log</b> (registra sem parar; experimente na linha do <code>g_contador++</code> com <code>g_contador</code>); na aba <b>Variáveis</b>, procure ' +
+      'Experimente: na aba <b>Tarefas</b>, pause a <code>trabalho</code> no ⏸; na aba <b>Código</b>, clique no ○ de qualquer linha e, com a tarefa parada, ande com <b>Próxima linha</b> (F10), <b>Entrar</b> (F11) e <b>Sair</b> (Shift+F11), ou clique com o botão direito numa linha: <b>Executar até aqui</b> ou <b>Ponto de log</b> (registra sem parar; experimente na linha do <code>g_contador++</code> com <code>g_contador</code>); ligue <b>linhas que rodaram</b> para ver o que já executou; na aba <b>Variáveis</b>, procure ' +
       '<code>g_demo_modo</code> e mude para <b>1</b> (a tarefa trava e, 5 s depois, o "watchdog" reinicia) ou <b>2</b> (falha com core dump). ' +
       'Para usar de verdade, ponha a biblioteca no seu projeto: <a href="https://github.com/iuriplima/ESP32_WebDebugger#como-colocar-no-seu-projeto">como fazer</a>.';
     main.insertBefore(note, main.firstChild);

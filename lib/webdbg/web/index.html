@@ -83,6 +83,9 @@ canvas.spark{vertical-align:middle}
 .vtip{position:absolute;z-index:60;max-width:min(560px,90vw);background:var(--card);border:1px solid var(--line);border-radius:7px;padding:6px 9px;box-shadow:0 6px 20px rgba(0,0,0,.25);font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word;pointer-events:none}
 .vtip .ty{color:var(--mut)}
 .g.lp{color:#a855f7}
+.ln.ran .no{color:var(--ok);font-weight:600}
+.ln.notran .no{color:var(--bad);opacity:.75}
+.covp{color:var(--mut);font-size:11px;margin-left:4px}
 .lplist{max-height:280px;overflow:auto}
 .lplist>div{padding:2px 0;border-bottom:1px solid var(--line)}
 .loc{color:var(--mut);font-size:12px;margin-left:4px}
@@ -122,7 +125,9 @@ canvas.spark{vertical-align:middle}
       <div class="row" style="padding:10px 14px 6px;margin:0">
         <b id="cname" class="mono"></b>
         <span class="mut small">○ clique para parar quando uma tarefa chegar na linha · botão direito: executar até aqui · mouse sobre uma variável mostra o valor · ◉ ponto de log · ◇ DBG_POINT · faixa azul = onde o processador passa mais tempo (3 s)</span>
-        <label class="small" style="margin-left:auto" title="Quando uma tarefa parar num ponto, abre esta aba no arquivo e na linha"><input type="checkbox" id="autostop" checked> abrir o código quando uma tarefa parar</label>
+        <label class="small" style="margin-left:auto" title="Conta quantas vezes cada linha com ○ executou desde que você ligou: número verde = executou (passe o mouse para ver quantas vezes), vermelho = ainda não"><input type="checkbox" id="covon"> linhas que rodaram</label>
+        <button class="b small" id="covzero" hidden title="Começa a contagem de novo">zerar</button>
+        <label class="small" title="Quando uma tarefa parar num ponto, abre esta aba no arquivo e na linha"><input type="checkbox" id="autostop" checked> abrir o código quando uma tarefa parar</label>
       </div>
       <div id="cnote" class="small" style="padding:0 14px 8px"></div>
       <div id="cview" class="code"></div>
@@ -1190,6 +1195,47 @@ $('vaddbtn').onclick = () => {
   addWatch(hex8(a), a, s);
 };
 
+/* ---------------------------------------------------------------- cobertura: linhas que rodaram */
+/* St.cov: endereço do bloco -> vezes que executou (null = desligado). A contagem é aproximada: os dois
+ * núcleos somam sem trava. */
+async function setCov(on, reset) {
+  try {
+    await rq('cov', { on, n: St.dbg ? St.dbg.siteLine.size : 512, reset: !!reset });
+    St.cov = on ? new Map() : null; St.covFull = false;
+    $('covon').checked = on; $('covzero').hidden = !on;
+    if (on) await pollCov(true);
+    updateCodeMarks(); renderFileList();
+  } catch (e) { $('covon').checked = false; alert(e.message); }
+}
+async function pollCov(force) {
+  if (!St.cov || !St.dbg || (force !== true && St.tab !== 'code')) return;
+  const m = new Map();
+  let from = 0, full = false;
+  for (let k = 0; k < 64 && from >= 0; k++) {
+    const r = await rq('covget', { from });
+    if (!r.on) return setCov(true, true);   /* o ESP reiniciou: liga de novo */
+    full = r.full;
+    for (let i = 0; i + 16 <= r.hex.length; i += 16) m.set(Core.u32le(r.hex, i), Core.u32le(r.hex, i + 8));
+    from = r.next;
+  }
+  St.cov = m; St.covFull = full;
+  updateCodeMarks(); renderFileList();
+}
+function lineCount(k) { let n = 0; for (const a of St.dbg.lineSites.get(k) || []) n += St.cov.get(a) || 0; return n; }
+/* por arquivo: [linhas com ○ que executaram, linhas com ○] */
+function fileCoverage() {
+  const out = {};
+  for (const k of St.dbg.lineSites.keys()) {
+    const f = +k.split(':')[0];
+    out[f] = out[f] || [0, 0];
+    out[f][1]++;
+    if (lineCount(k)) out[f][0]++;
+  }
+  return out;
+}
+$('covon').onchange = e => setCov(e.target.checked, true);
+$('covzero').onclick = () => setCov(true, true);
+
 /* ---------------------------------------------------------------- pontos de log */
 /* St.lp: linha "f:l" -> nomes das variáveis. Guardados como "arquivo:linha" (como os pontos de parada). */
 const lpKey = () => 'webdbg.lp.' + (St.info ? St.info.app : 'x');
@@ -1525,7 +1571,8 @@ function renderFileList() {
   const order = St.dbg.files.map((f, i) => i).filter(i => isSource(St.dbg.files[i]) || i === St.code.f)
     .sort((x, y) => St.dbg.files[x].localeCompare(St.dbg.files[y]));
   if (!order.length) { $('cfiles').innerHTML = '<div class="empty">O firmware não trouxe arquivos .c/.cpp.</div>'; return; }
-  $('cfiles').innerHTML = order.map(i => `<div data-f="${i}" class="${i === St.code.f ? 'act' : ''}" title="${esc(St.dbg.files[i])}">${count[i] ? `<span class="cnt">${count[i]}</span>` : ''}${esc(St.dbg.files[i])}</div>`).join('');
+  const cov = St.cov ? fileCoverage() : null;
+  $('cfiles').innerHTML = order.map(i => `<div data-f="${i}" class="${i === St.code.f ? 'act' : ''}" title="${esc(St.dbg.files[i])}">${count[i] ? `<span class="cnt">${count[i]}</span>` : ''}${esc(St.dbg.files[i])}${cov && cov[i] ? `<span class="covp" title="linhas com ○ que já executaram">${Math.round(100 * cov[i][0] / cov[i][1])}%</span>` : ''}</div>`).join('');
 }
 $('cfiles').onclick = e => { const d = e.target.closest('[data-f]'); if (d) openCode(+d.dataset.f); };
 function openCode(f, line) {
@@ -1582,7 +1629,7 @@ function updateCodeMarks() {
   if (f < 0 || !St.dbg) return;
   const rows = St.code.rows;
   for (const el of St.code.marked) {
-    el.classList.remove('bp', 'here'); el.removeAttribute('data-here'); el.removeAttribute('title');
+    el.classList.remove('bp', 'here', 'ran', 'notran'); el.removeAttribute('data-here'); el.removeAttribute('title'); el.children[1].removeAttribute('title');
     const g = el.firstChild; g.className = 'g'; g.textContent = ''; g.removeAttribute('title'); delete g.dataset.k; delete g.dataset.n; delete g.dataset.p;
     const ht = el.querySelector('.ht'); if (ht) ht.remove();
   }
@@ -1605,6 +1652,11 @@ function updateCodeMarks() {
     g.className = 'g can' + (lp && !on ? ' lp' : ''); g.textContent = on ? '●' : lp ? '◉' : '○'; g.dataset.k = k;
     g.title = `${lp ? 'ponto de log' + (St.lp.get(k).length ? ' (' + St.lp.get(k).join(', ') + ')' : '') + ' · ' : ''}clique para ${on ? 'tirar' : 'pôr'} o ponto de parada (${St.dbg.lineSites.get(k).map(siteFn).filter((v, i, a) => a.indexOf(v) === i).join(', ')})`;
     if (on) el.classList.add('bp');
+    if (St.cov) {
+      const c = lineCount(k);
+      el.classList.add(c ? 'ran' : 'notran');
+      el.children[1].title = c ? `executou ${c.toLocaleString('pt-BR')} vez(es) desde que ligou a contagem${St.covFull ? ' (tabela cheia: contagem incompleta)' : ''}` : 'ainda não executou desde que ligou a contagem';
+    }
     marked.push(el);
   }
   for (const p of St.points) {
@@ -1809,6 +1861,7 @@ loop(pollTasks, 1000);
 loop(pollWatches, 250);
 loop(pollPoints, 700);
 loop(pollLog, 500);
+loop(pollCov, 1500);
 setInterval(() => { if (St.tab === 'code') updateCodeMarks(); }, 1000);
 loop(async () => { if (St.tab === 'mem' && $('mauto').checked) await readMem(); }, 500);
 setInterval(() => { if (St.tab === 'where' && !$('freeze').checked) renderWhere(); }, 500);

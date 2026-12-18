@@ -29,6 +29,8 @@ da memória (little-endian).
 | `fstep` | `i`, `mode` (1 entrar, 2 próxima linha, 3 sair, 5 executar até aqui), `to` (no modo 5: endereços da linha, até 8) | solta a tarefa para andar um passo; ela para de novo no próximo bloco conforme o modo (erro se a parada não aceita passo) |
 | `lp` | `set: [{a: endereço, v: [[endereço da variável, bytes], ...]}, ...]` (até 16 pontos, 4 variáveis de até 8 bytes, 32 no total, só RAM interna) | troca os pontos de log |
 | `lplog` | `since` (número do registro) | `n` (pontos de log ativos), `next`, `lost` (registros sobrescritos antes de serem lidos), `now` (tick), `recs: [[número, endereço, tarefa (0 = interrupção), tick, bytes das variáveis em hex], ...]` (até 48 por vez) |
+| `cov` | `on`, `n` (blocos do projeto, para o tamanho da tabela), `reset` | liga ou desliga a contagem de passagens por bloco; `on`, `size`, `full` (tabela cheia) |
+| `covget` | `from` (posição na tabela) | `on`, `full`, `next` (-1 = fim), `hex`: pares (endereço, contagem) em u32 little-endian, até 256 por vez |
 | `fpause` | `h` (tarefa) | pausa uma tarefa rodando: ela para no próximo bloco do projeto que executar (`steps[]` com `mode` 4 enquanto não chega) |
 | `fstepx` | `h` (tarefa; `0` = todas) | desiste do passo: a tarefa segue sem parar |
 | `blackbox` | — | `valid`, `reason`, `reason_str`, `uptime_ms`, `cores[]` (`seq`, `n`, `hex`), `names[]` (`[tcb, "nome"]`) |

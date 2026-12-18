@@ -571,6 +571,34 @@ static void cmd_lp(int id, const cJSON *rq, sb_t *o)
     sb_printf(o, "{\"id\":%d,\"ok\":true,\"n\":%d,\"max\":%d}", id, n, WEBDBG_MAX_LP);
 }
 
+/* {"cmd":"cov","on":bool,"n":blocos do projeto,"reset":bool} e {"cmd":"covget","from":posicao} */
+static void cmd_cov(int id, const cJSON *rq, sb_t *o)
+{
+    const cJSON *on = cJSON_GetObjectItemCaseSensitive(rq, "on"), *rs = cJSON_GetObjectItemCaseSensitive(rq, "reset");
+    int size = webdbg_cov_set(cJSON_IsTrue(on), (int)jnum(rq, "n", 512), cJSON_IsTrue(rs));
+    if (cJSON_IsTrue(on) && !size) {
+        reply_err(o, id, "sem memoria para a tabela de cobertura");
+        return;
+    }
+    sb_printf(o, "{\"id\":%d,\"ok\":true,\"on\":%s,\"size\":%d,\"full\":%s}", id, webdbg_cov_on() ? "true" : "false",
+              size, webdbg_cov_full() ? "true" : "false");
+}
+
+static void cmd_covget(int id, const cJSON *rq, sb_t *o)
+{
+    static uint32_t pairs[2 * 256];
+    int next;
+    int n = webdbg_cov_get((int)jnum(rq, "from", 0), pairs, 256, &next);
+    sb_printf(o, "{\"id\":%d,\"ok\":true,\"on\":%s,\"full\":%s,\"next\":%d,\"hex\":\"", id,
+              webdbg_cov_on() ? "true" : "false", webdbg_cov_full() ? "true" : "false", next);
+    for (int i = 0; i < 2 * n; i++) {
+        uint32_t v = pairs[i];
+        sb_printf(o, "%02x%02x%02x%02x", (unsigned)(v & 255), (unsigned)(v >> 8 & 255), (unsigned)(v >> 16 & 255),
+                  (unsigned)(v >> 24));
+    }
+    sb_printf(o, "\"}");
+}
+
 /* {"cmd":"lplog","since":numero}: registros dos pontos de log desde esse numero */
 static void cmd_lplog(int id, const cJSON *rq, sb_t *o)
 {
@@ -705,6 +733,10 @@ static void dispatch(const cJSON *rq, sb_t *o)
         cmd_lp(id, rq, o);
     } else if (!strcmp(cmd, "lplog")) {
         cmd_lplog(id, rq, o);
+    } else if (!strcmp(cmd, "cov")) {
+        cmd_cov(id, rq, o);
+    } else if (!strcmp(cmd, "covget")) {
+        cmd_covget(id, rq, o);
     } else if (!strcmp(cmd, "fgo")) {   /* {"i":posicao} ou {"i":-1} para soltar todas */
         webdbg_stop_release((int)jnum(rq, "i", -1));
         sb_printf(o, "{\"id\":%d,\"ok\":true}", id);
