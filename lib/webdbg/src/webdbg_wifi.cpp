@@ -7,7 +7,9 @@
 #include "esp_log.h"
 #include "webdbg_priv.h"
 
-static const char *TAG = "webdbg";
+#if WEBDBG_WIFI_MODE == 0
+static const char *TAG = "webdbg";   /* so o modo AP usa */
+#endif
 static char s_desc[96] = "Wi-Fi ainda nao iniciado";
 
 /* ":8080" quando a porta nao e a 80 */
