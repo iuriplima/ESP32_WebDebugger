@@ -86,6 +86,9 @@ canvas.spark{vertical-align:middle}
 .ln.ran .no{color:var(--ok);font-weight:600}
 .ln.notran .no{color:var(--bad);opacity:.75}
 .covp{color:var(--mut);font-size:11px;margin-left:4px}
+.dbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--accbg);border-radius:10px 10px 0 0}
+.dbar button:disabled{opacity:.35;cursor:default}
+.dbar select{max-width:220px}
 .path{margin:4px 0 0;padding-left:0;list-style:none}
 .path li{padding:1px 0}
 .path li.last{font-weight:600}
@@ -125,6 +128,15 @@ canvas.spark{vertical-align:middle}
   <div class="codegrid">
     <div class="card flist" id="cfiles"><div class="empty">Carregando o código do firmware…</div></div>
     <div class="card" style="padding:0">
+      <div class="dbar" id="dbar">
+        <select id="dbsel" title="Tarefa que os botões controlam"></select>
+        <button class="b small pri" id="dbgo" title="Continuar (F5): segue até o próximo ponto de parada">▶ Continuar</button>
+        <button class="b small" id="dbpause" title="Pausar a tarefa escolhida: ela para no próximo ○ que executar">⏸ Pausar</button>
+        <button class="b small" id="dbover" title="Próxima linha (F10): anda até a próxima linha com ○ desta função, sem entrar nas funções chamadas">⤼ Próxima linha</button>
+        <button class="b small" id="dbinto" title="Entrar (F11): anda até a próxima linha com ○, mesmo dentro de uma função chamada">↘ Entrar</button>
+        <button class="b small" id="dbout" title="Sair da função (Shift+F11): anda até voltar para quem chamou">↗ Sair</button>
+        <span id="dbinfo" class="small"></span>
+      </div>
       <div class="row" style="padding:10px 14px 6px;margin:0">
         <b id="cname" class="mono"></b>
         <span class="mut small">○ clique para parar quando uma tarefa chegar na linha · botão direito: executar até aqui · mouse sobre uma variável mostra o valor · ◉ ponto de log · ◇ DBG_POINT · faixa azul = onde o processador passa mais tempo (3 s)</span>
@@ -752,7 +764,7 @@ function rq(cmd, args) {
     WS.s.send(JSON.stringify(Object.assign({ id, cmd }, args || {})));
   });
 }
-function setConn(on) { $('dot').classList.toggle('on', on); if (!on) $('hdev').textContent = 'desconectado: tentando de novo…'; }
+function setConn(on) { $('dot').classList.toggle('on', on); if (!on) $('hdev').textContent = 'desconectado: tentando de novo…'; if (typeof renderDbar === 'function') try { renderDbar(); } catch (e) { } }
 
 /* laco que repete fn a cada ms milissegundos, sem sobrepor chamadas */
 function loop(fn, ms) { (async function run() { try { if (WS.up) await fn(); } catch (e) { } setTimeout(run, typeof ms === 'function' ? ms() : ms); })(); }
@@ -763,7 +775,7 @@ const St = {
   taskName: new Map(), tasksPrev: null, cpu: new Map(),
   seq: [0, 0], samples: [[], []], lost: 0,
   tab: 'tasks',
-  dbg: null, fbp: new Set(), points: [], stops: [], steps: [], curStop: -1, stopKeys: new Set(), locals: new Map(), lp: new Map(), log: [], logNext: 0, logLost: 0, code: { f: -1, rows: [], marked: [] }
+  dbg: null, fbp: new Set(), points: [], stops: [], steps: [], curStop: -1, stopKeys: new Set(), locals: new Map(), lp: new Map(), log: [], logNext: 0, logLost: 0, dbTask: 0, code: { f: -1, rows: [], marked: [] }
 };
 const MAXS = 10000;   /* amostras guardadas por nucleo (10 s a 1 kHz) */
 
@@ -1092,6 +1104,7 @@ async function pollTasks() {
     for (const t of r.tasks) if (pm.has(t.h)) St.cpu.set(t.h, 100 * ((t.rt - pm.get(t.h)) >>> 0) / dt);
   }
   St.tasksPrev = r;
+  renderDbar();
   if (St.tab === 'tasks') renderTasks(r);
 }
 $('ttasks').onclick = async e => {
@@ -1502,6 +1515,7 @@ function renderStops() {
   if (keys.size > 1) h += '<div class="row"><button class="b sgoall">Continuar todas</button></div>';
   if ($('stops').innerHTML !== h) $('stops').innerHTML = h;
   renderCallStack();
+  renderDbar();
   if (fresh && $('autostop').checked) goToStop(fresh);
 }
 /* passo a passo: os mesmos atalhos do VS Code */
@@ -1559,6 +1573,48 @@ function lineMenu(e, ln) {
   m.style.top = e.pageY + 'px';
   document.body.appendChild(m);
 }
+/* ---- barra de depuração da aba Código (como a do VS Code): sempre visível ----
+ * Com tarefa parada, a lista mostra as paradas; sem, as tarefas (para pausar). */
+function renderDbar() {
+  const sel = $('dbsel');
+  const tasks = St.tasksPrev ? St.tasksPrev.tasks.slice().sort((a, b) => a.name.localeCompare(b.name)) : [];
+  const opts = St.stops.length ? St.stops.map(s => ['s' + s.i, '⏸ ' + s.task])
+    : tasks.map(t => ['t' + t.h, (St.steps.some(w => w.h === t.h) ? '⏩ ' : '') + t.name]);
+  const sig = opts.map(o => o.join('=')).join('|');
+  if (sel.dataset.sig !== sig) {
+    sel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('') || '<option value="">(sem tarefas)</option>';
+    sel.dataset.sig = sig;
+    /* sem parada, fica na última tarefa usada (ou na do loop do Arduino) */
+    const want = St.stops.length ? 's' + St.curStop : 't' + (St.dbTask || (tasks.find(t => t.name === 'loopTask') || {}).h);
+    if (opts.some(o => o[0] === want)) sel.value = want;
+  }
+  if (St.stops.some(s => s.i === St.curStop) && sel.value !== 's' + St.curStop) sel.value = 's' + St.curStop;
+  const s = sel.value[0] === 's' ? St.stops.find(x => 's' + x.i === sel.value) : null;
+  const h = s ? s.h : sel.value[0] === 't' ? +sel.value.slice(1) : 0;
+  if (h) St.dbTask = h;
+  const can = !!(St.info && St.info.step && St.dbg && St.dbg.siteIsRet);
+  const walk = St.steps.find(w => w.h === h);
+  $('dbgo').disabled = !s;
+  $('dbover').disabled = $('dbinto').disabled = $('dbout').disabled = !(s && s.canstep);
+  $('dbpause').disabled = !!(s || !h || !can || walk);
+  const info = s ? `<b>${esc(s.task)}</b> ${STOP_TXT[s.step] || 'chegou em'} ${stopWhere(s)}`
+    : walk ? `<b>${esc(walk.task)}</b> ${STEP_TXT[walk.mode] || 'andando'}… <button class="b small sx" data-h="${walk.h}">Deixar seguir</button>`
+    : !WS.up ? '<span class="bad">sem conexão com o ESP32</span>'
+    : can ? '<span class="mut">nenhuma tarefa parada: escolha uma e ⏸ Pausar, ou clique num ○</span>' : '';
+  if ($('dbinfo').innerHTML !== info) $('dbinfo').innerHTML = info;
+}
+$('dbsel').onchange = () => { const v = $('dbsel').value; if (v[0] === 's') St.curStop = +v.slice(1); renderDbar(); };
+const dbStop = () => St.stops.find(x => 's' + x.i === $('dbsel').value);
+$('dbgo').onclick = async () => { const s = dbStop(); if (!s) return; await rq('fgo', { i: s.i }).catch(err => alert(err.message)); pollPoints(); };
+$('dbover').onclick = () => { const s = dbStop(); if (s) stepStop(s.i, 2); };
+$('dbinto').onclick = () => { const s = dbStop(); if (s) stepStop(s.i, 1); };
+$('dbout').onclick = () => { const s = dbStop(); if (s) stepStop(s.i, 3); };
+$('dbpause').onclick = async () => {
+  const v = $('dbsel').value; if (v[0] !== 't') return;
+  try { await rq('fpause', { h: +v.slice(1) }); } catch (err) { return alert(err.message); }
+  setTimeout(pollPoints, 80);
+};
+$('dbinfo').onclick = e => stopButtons(e);
 function goToStop(x) {
   if (x.s) {
     const loc = siteLoc(x.s.fn) || (St.dbg && St.dbg.fe.get(x.s.fn));
