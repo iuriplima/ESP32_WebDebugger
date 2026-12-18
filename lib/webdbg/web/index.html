@@ -86,6 +86,9 @@ canvas.spark{vertical-align:middle}
 .ln.ran .no{color:var(--ok);font-weight:600}
 .ln.notran .no{color:var(--bad);opacity:.75}
 .covp{color:var(--mut);font-size:11px;margin-left:4px}
+.path{margin:4px 0 0;padding-left:0;list-style:none}
+.path li{padding:1px 0}
+.path li.last{font-weight:600}
 .lplist{max-height:280px;overflow:auto}
 .lplist>div{padding:2px 0;border-bottom:1px solid var(--line)}
 .loc{color:var(--mut);font-size:12px;margin-left:4px}
@@ -193,6 +196,11 @@ canvas.spark{vertical-align:middle}
   <div class="card">
     <h3>Caixa-preta (antes do último reset)</h3>
     <div id="bb" class="small"></div>
+  </div>
+  <div class="card">
+    <h3>Caminho até o reset</h3>
+    <div class="mut small" style="margin-bottom:6px">Últimas linhas do projeto que cada núcleo executou antes do reset, da mais antiga para a última (em negrito). Repetições seguidas viram ×N; laços de até 6 linhas viram ↻.</div>
+    <div id="trailbb" class="small"></div>
   </div>
   <div class="card">
     <h3>Core dump gravado na flash</h3>
@@ -1379,6 +1387,13 @@ async function computeLocals(s) {
   }
   rows.sort((a, b) => (b.param - a.param));
   out.rows = rows;
+  try {
+    /* caminho até aqui: as entradas desta tarefa no anel do núcleo onde ela mais aparece */
+    const t = await rq('trail', {});
+    let best = [];
+    for (const core of t.cores || []) { const mine = trailItems(core).filter(x => x.task === s.h); if (mine.length > best.length) best = mine; }
+    out.path = best;
+  } catch (e) { out.path = null; }
   renderCallStack();
 }
 function padTo(b, n) { const o = new Uint8Array(n); o.set(b.slice(0, n)); return o; }
@@ -1387,7 +1402,8 @@ function localsHtml(s) {
   const L = St.locals.get(stopKey(s));
   if (!L) { computeLocals(s); return '<div class="mut small">lendo as variáveis locais…</div>'; }
   if (!L.rows) return '<div class="mut small">lendo as variáveis locais…</div>';
-  let h = `<div class="small" style="margin-top:6px"><b>Variáveis de ${esc(L.fn)}</b>${L.note ? ` <span class="mut">· ${esc(L.note)}</span>` : ''}</div>`;
+  let h = L.path && L.path.length > 1 ? `<details class="small" style="margin-top:6px"><summary><b>Caminho até aqui</b> <span class="mut">(últimas linhas que esta tarefa executou)</span></summary>${pathHtml(L.path, 14)}</details>` : '';
+  h += `<div class="small" style="margin-top:6px"><b>Variáveis de ${esc(L.fn)}</b>${L.note ? ` <span class="mut">· ${esc(L.note)}</span>` : ''}</div>`;
   if (!L.rows.length) return h + '<div class="mut small">nenhuma neste ponto</div>';
   h += '<table class="small" style="margin-top:2px">';
   for (const r of L.rows) {
@@ -1395,6 +1411,50 @@ function localsHtml(s) {
     h += `<tr><td class="mono"><b>${esc(r.name)}</b>${r.param ? ' <span class="pill">parâmetro</span>' : ''}</td><td class="mut mono">${esc(Core.typeName(St.dbg.ty, r.t))}</td><td>${v}</td></tr>`;
   }
   return h + '</table>';
+}
+/* ---- caminho: últimos blocos executados (trios endereço, tarefa, repetições) ---- */
+function trailItems(flat) {
+  const out = [];
+  for (let i = 0; i + 2 < (flat || []).length; i += 3) {
+    const site = flat[i], loc = siteLoc(site);
+    out.push({ site, task: flat[i + 1], n: flat[i + 2], k: loc ? loc.f + ':' + loc.l : 'a' + site, loc });
+  }
+  return out;
+}
+/* junta repetições seguidas da mesma linha e laços de 2 a 6 linhas que se repetem 3+ vezes */
+function compressPath(items) {
+  const flat = [];
+  for (const it of items) {
+    const last = flat[flat.length - 1];
+    if (last && last.k === it.k && last.task === it.task) last.n += it.n; else flat.push(Object.assign({}, it));
+  }
+  const same = (a, b) => a.k === b.k && a.task === b.task;
+  const out = [];
+  for (let i = 0; i < flat.length;) {
+    let best = null;
+    for (let p = 2; p <= 6; p++) {
+      let reps = 1;
+      while (i + (reps + 1) * p <= flat.length && flat.slice(i + reps * p, i + (reps + 1) * p).every((x, j) => same(x, flat[i + j]))) reps++;
+      if (reps >= 3 && (!best || reps * p > best.reps * best.p)) best = { p, reps };
+    }
+    if (best) { out.push({ loop: flat.slice(i, i + best.p), reps: best.reps }); i += best.p * best.reps; }
+    else out.push(flat[i++]);
+  }
+  return out;
+}
+function pathEntry(it, nameOf) {
+  const where = it.loc ? `<a href="#" class="loc" data-goto="${it.loc.f}:${it.loc.l}">${esc(baseName(St.dbg.files[it.loc.f]))}:${it.loc.l}</a>` : hex8(it.site);
+  return `${nameOf ? '<span class="mut">' + esc(nameOf(it.task)) + '</span> ' : ''}${esc(siteFn(it.site))} ${where}${it.n > 1 ? ` <span class="mut">×${it.n.toLocaleString('pt-BR')}</span>` : ''}`;
+}
+/* lista HTML das últimas max entradas; nameOf(tarefa) mostra a tarefa de cada uma */
+function pathHtml(items, max, nameOf) {
+  const c = compressPath(items), shown = c.slice(-max);
+  let h = (c.length > shown.length ? `<div class="mut">… ${c.length - shown.length} antes</div>` : '') + '<ol class="path">';
+  shown.forEach((e, i) => {
+    const cls = i === shown.length - 1 ? ' class="last"' : '';
+    h += e.loop ? `<li${cls}>↻ ${e.reps}× <span class="mut">(laço)</span>: ${e.loop.map(x => pathEntry(x, nameOf)).join(' → ')}</li>` : `<li${cls}>${pathEntry(e, nameOf)}</li>`;
+  });
+  return h + '</ol>';
 }
 const NOISE = /^(__cyg_profile_func_enter|__sanitizer_cov_trace_pc|webdbg_trace_pc_slow|pause_here|capture_backtrace|capture_regs|esp_backtrace_get_start|fbp_enabled)$/;
 /* "funcao arquivo:linha" de onde a tarefa parou */
@@ -1765,6 +1825,7 @@ async function loadCrash() {
     if (!b.valid) $('bb').innerHTML = '<div class="empty">Sem dados: o último boot foi por energia ligada (ou a caixa-preta ainda não tinha nada).</div>';
     else {
       const names = new Map(b.names.map(([t, n]) => [t, n]));
+      St.bbNames = names;
       const nm = t => names.get(t) || hex8(t);
       let h = `<div>Motivo do reset: <b class="bad">${esc(b.reason_str)}</b> · estava ligado havia ~${fmtMs(b.uptime_ms)}</div>`;
       b.cores.forEach((c, i) => {
@@ -1781,6 +1842,14 @@ async function loadCrash() {
       $('bb').innerHTML = h;
     }
   } catch (e) { $('bb').textContent = 'erro: ' + e.message; }
+  try {
+    const t = await rq('trail', { last: true });
+    const nm = St.bbNames ? (h => St.bbNames.get(h) || hex8(h)) : taskName;
+    const cores = (t.cores || []).map(trailItems);
+    if (!St.dbg) $('trailbb').innerHTML = '<div class="empty">Precisa do código do firmware (ainda carregando).</div>';
+    else if (!cores.some(c => c.length)) $('trailbb').innerHTML = `<div class="empty">Nada guardado: o último boot foi por energia ligada${t.on ? '' : ', ou o caminho está desligado (WEBDBG_TRAIL=0)'}.</div>`;
+    else $('trailbb').innerHTML = cores.map((c, i) => c.length ? `<div style="margin-top:6px"><b>Núcleo ${i}</b>${pathHtml(c, 40, nm)}</div>` : '').join('');
+  } catch (e) { $('trailbb').textContent = 'erro: ' + e.message; }
   try {
     const c = await rq('coredump');
     if (!c.present) { $('cd').innerHTML = '<div class="empty">Nenhum core dump gravado.</div>'; return; }

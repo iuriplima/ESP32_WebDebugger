@@ -180,11 +180,11 @@ e publicar o conteúdo de `demo/_site` no branch `gh-pages` do repositório.
 | Aba | Conteúdo |
 |---|---|
 | **Tarefas** | Cada tarefa do FreeRTOS: estado, núcleo, prioridade, CPU %, sobra de pilha, onde está agora, função em que passa mais tempo e o último `DBG_TRACE()`. O ⏸ pausa a tarefa no próximo ○ que ela executar |
-| **Código** | Os arquivos `.c`/`.cpp` do projeto, com realce. Clicar no ○ de uma linha liga um ponto de parada nela: a tarefa que chegar na linha fica parada antes de executá-la até clicar em Continuar (o resto segue rodando), e o topo da página mostra quem parou, onde, a pilha e os parâmetros e variáveis locais da função parada. Parada, a tarefa anda passo a passo como no VS Code: **Próxima linha** (F10), **Entrar** (F11), **Sair da função** (Shift+F11) e **Continuar** (F5); o botão direito numa linha tem **Executar até aqui**. Passar o mouse sobre uma variável global, `static` ou local da tarefa parada mostra o valor atual, com o tipo dela (struct, vetor, texto, float...). Pelo mesmo menu, **Ponto de log** (◉): a tarefa passa sem parar e cada passagem aparece num log ao vivo, com a hora, a tarefa e até 4 variáveis escolhidas. A caixa **linhas que rodaram** marca o número da linha em verde se ela já executou (o mouse mostra quantas vezes) e em vermelho se ainda não, com a porcentagem por arquivo. Os ◇ são os `DBG_POINT`. Uma faixa azul mostra em que linhas o processador passa mais tempo |
+| **Código** | Os arquivos `.c`/`.cpp` do projeto, com realce. Clicar no ○ de uma linha liga um ponto de parada nela: a tarefa que chegar na linha fica parada antes de executá-la até clicar em Continuar (o resto segue rodando), e o topo da página mostra quem parou, onde, a pilha, o caminho até ali e os parâmetros e variáveis locais da função parada. Parada, a tarefa anda passo a passo como no VS Code: **Próxima linha** (F10), **Entrar** (F11), **Sair da função** (Shift+F11) e **Continuar** (F5); o botão direito numa linha tem **Executar até aqui**. Passar o mouse sobre uma variável global, `static` ou local da tarefa parada mostra o valor atual, com o tipo dela (struct, vetor, texto, float...). Pelo mesmo menu, **Ponto de log** (◉): a tarefa passa sem parar e cada passagem aparece num log ao vivo, com a hora, a tarefa e até 4 variáveis escolhidas. A caixa **linhas que rodaram** marca o número da linha em verde se ela já executou (o mouse mostra quantas vezes) e em vermelho se ainda não, com a porcentagem por arquivo. Os ◇ são os `DBG_POINT`. Uma faixa azul mostra em que linhas o processador passa mais tempo |
 | **Onde está** | Por núcleo: o que está rodando agora, % por tarefa e as funções que mais aparecem. Avisa "parece preso" quando uma função ocupa 90%+ do núcleo por 2 s |
 | **Variáveis** | Procura variáveis globais e `static` pelo nome, mostra o valor ao vivo (com gráfico) e permite alterar. Tipos: inteiros, float, bool, texto, hex, vetores (`índice=valor` para alterar um item) |
 | **Pontos de parada** | Lista das linhas com ponto de parada, dos pontos de log e dos `DBG_POINT("nome")`, com passagens e situação |
-| **Caixa-preta e core dump** | As últimas amostras de cada núcleo antes do último reset (sobrevivem ao reset na memória RTC), e o core dump da flash com a pilha de chamadas. Dá para baixar o core dump |
+| **Caixa-preta e core dump** | As últimas amostras de cada núcleo antes do último reset (sobrevivem ao reset na memória RTC), o **caminho até o reset** (as últimas linhas do projeto que cada núcleo executou, com laços agrupados) e o core dump da flash com a pilha de chamadas. Dá para baixar o core dump |
 | **Memória** | Leitura de qualquer endereço de RAM ou flash de dados, por endereço ou nome de variável |
 
 O botão 🌙 no topo liga o modo noturno (sem escolher, a página segue o tema do sistema).
@@ -213,6 +213,9 @@ sem os dados embutidos, o botão **Carregar .elf** traz os nomes à mão
 - **Pontos de log:** no mesmo gancho de bloco; se o endereço é de um ponto de log, o ESP32 copia as
   variáveis escolhidas e grava hora e tarefa num buffer circular de 128 registros (vale também em
   interrupção), e a página busca os novos a cada meio segundo.
+- **Caminho até a falha:** o gancho de bloco guarda os últimos 128 blocos de cada núcleo (endereço,
+  tarefa e quantas vezes seguidas) num anel na `.noinit`, RAM interna que o boot não zera: depois de
+  panic ou watchdog, o anel de antes do reset continua lá e é copiado no início do boot.
 - **Linhas que rodaram:** ligada, o gancho de bloco soma 1 numa tabela (endereço do bloco → vezes),
   alocada na RAM interna na primeira vez; a página busca a tabela e soma por linha.
 - **Variáveis locais:** na parada, o ESP32 guarda os registradores da função parada (Xtensa:
@@ -239,6 +242,10 @@ sem os dados embutidos, o botão **Carregar .elf** traz os nomes à mão
 - **Pontos de log:** até 16 endereços; as variáveis registradas são globais ou `static` na RAM interna,
   de até 8 bytes cada (32 no total). Se uma linha passar muito rápido, os registros mais antigos
   são sobrescritos antes da página buscar (ela avisa quantos perdeu). Gastam uns 7 kB de RAM.
+- **Caminho até a falha:** fica ligado por padrão (é o que pega um crash inesperado), o que faz o
+  gancho de bloco gravar 2 ou 3 palavras a cada bloco do projeto. Para deixar o gancho mais leve,
+  `build_flags = -DWEBDBG_TRAIL=0`. Não sobrevive a falta de energia; um laço de 2 a 6 linhas que se
+  repete ocupa o anel inteiro (aparece como ↻).
 - **Linhas que rodaram:** a contagem é aproximada (os dois núcleos somam sem trava, para não pesar) e
   só conta a partir de quando foi ligada. A tabela gasta 8 bytes por bloco, com folga (até 64 kB),
   e fica alocada até o próximo reset. Enquanto ligada, cada bloco do projeto roda um pouco mais devagar.

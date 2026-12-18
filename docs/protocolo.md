@@ -31,6 +31,7 @@ da memória (little-endian).
 | `lplog` | `since` (número do registro) | `n` (pontos de log ativos), `next`, `lost` (registros sobrescritos antes de serem lidos), `now` (tick), `recs: [[número, endereço, tarefa (0 = interrupção), tick, bytes das variáveis em hex], ...]` (até 48 por vez) |
 | `cov` | `on`, `n` (blocos do projeto, para o tamanho da tabela), `reset` | liga ou desliga a contagem de passagens por bloco; `on`, `size`, `full` (tabela cheia) |
 | `covget` | `from` (posição na tabela) | `on`, `full`, `next` (-1 = fim), `hex`: pares (endereço, contagem) em u32 little-endian, até 256 por vez |
+| `trail` | `last` (o de antes do reset), `on` (opcional: liga/desliga a gravação) | `on`, `cores[]`: por núcleo, trios (endereço, tarefa, repetições seguidas) do mais antigo ao mais novo, ou `null` se não há |
 | `fpause` | `h` (tarefa) | pausa uma tarefa rodando: ela para no próximo bloco do projeto que executar (`steps[]` com `mode` 4 enquanto não chega) |
 | `fstepx` | `h` (tarefa; `0` = todas) | desiste do passo: a tarefa segue sem parar |
 | `blackbox` | — | `valid`, `reason`, `reason_str`, `uptime_ms`, `cores[]` (`seq`, `n`, `hex`), `names[]` (`[tcb, "nome"]`) |

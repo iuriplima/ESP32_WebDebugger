@@ -151,6 +151,14 @@ int webdbg_lp_count(void);
 /* copia os registros de numero >= since (no maximo max); *next = proximo numero, *lost = perdidos */
 int webdbg_log_copy(uint32_t since, webdbg_logrec_t *out, int max, uint32_t *next, uint32_t *lost);
 
+/* caminho ate a falha: ultimos blocos de cada nucleo (endereco, tarefa, repeticoes seguidas) */
+void webdbg_trail_boot(void);   /* no inicio: separa o caminho de antes do reset e comeca outro */
+bool webdbg_trail_on(void);
+void webdbg_trail_enable(bool on);
+/* last: o de antes do reset. Copia ate max entradas do nucleo, da mais antiga para a mais nova, em
+ * trios (endereco, tarefa, repeticoes). Devolve quantas (-1 = nao ha). */
+int webdbg_trail_get(bool last, int core, uint32_t *out, int max);
+
 /* cobertura: quantas vezes cada bloco rodou desde que ligou (tabela alocada na 1a vez, nunca liberada) */
 int webdbg_cov_set(bool on, int hint, bool reset);   /* devolve o tamanho da tabela (0 = sem memoria) */
 bool webdbg_cov_on(void);

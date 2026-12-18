@@ -64,6 +64,15 @@
 #endif
 
 /* Tarefas acompanhadas (lista da pagina e tabela de rastros) */
+/* Caminho ate a falha: guarda os ultimos blocos executados de cada nucleo numa RAM que sobrevive ao
+ * reset (nao a falta de energia). 0 desliga (o gancho de bloco fica mais leve). */
+#ifndef WEBDBG_TRAIL
+#define WEBDBG_TRAIL 1
+#endif
+#ifndef WEBDBG_TRAIL_N
+#define WEBDBG_TRAIL_N 128   /* blocos por nucleo (potencia de 2) */
+#endif
+
 #ifndef WEBDBG_MAX_TASKS
 #define WEBDBG_MAX_TASKS 32
 #endif

@@ -6,7 +6,7 @@
  * sao os reais da demonstracao (symbols.json gerado do firmware.elf da demo); o comportamento das
  * tarefas e das variaveis e imitado aqui: contador, sensor, trabalho, loop do Arduino, ponto de parada
  * DBG_POINT no sensor, pontos de parada por linha, passo a passo, pausar e executar ate aqui, variaveis locais,
- * pontos de log, cobertura (linhas que rodaram), travamento (g_demo_modo = 1) e falha (= 2).
+ * pontos de log, cobertura (linhas que rodaram), caminho ate a falha, travamento (g_demo_modo = 1) e falha (= 2).
  */
 (function () {
   'use strict';
@@ -23,6 +23,7 @@
   let fbp = [], stops = [], nextHit = {}, walking = [], stopSeq = 0;
   let lps = [], lpLast = {}, logRecs = [], logSeq = 0;   /* pontos de log e os registros (circular, 128) */
   let covOn = false, covAcc = {}, covT = 0;                /* cobertura: passagens (fracionarias) por endereco */
+  let trailLast = null;                                    /* caminho de antes do ultimo reset: [nucleo0, nucleo1] */
   const SITEINFO = new Map(), LINESITE = new Map(), FNLINES = {}, FNTXT = {};   /* endereco <-> funcao e linha */
   const point = { p: 0x3ffc8000, name: 'sensor: depois da leitura', file: 'demo.c', path: 'src/demo.c', line: 64, hits: 0, en: false, paused: null, lastT: 0 };
   const lines = {};
@@ -99,8 +100,31 @@
   }
 
   /* ---- reinicio simulado (watchdog, falha ou "Reiniciar ESP32") --------------------------------- */
+  /* ---- caminho ate a falha: os ultimos blocos de cada nucleo, seguindo o fluxo do demo.c ---------- */
+  function trailSeq(reason, stopFor) {
+    const tt = 'tarefa_trabalho', ca = 'calcula_algo', tv = 'funcao_que_trava', qb = 'funcao_que_quebra';
+    const E = (fn, l, task, n) => { const a = l && LINESITE.get(fn + ':' + l); return a ? [a, H[task], n || 1] : null; };
+    const last = fn => (FNLINES[fn] || [])[(FNLINES[fn] || []).length - 1], first = fn => (FNLINES[fn] || [])[0];
+    const volta = () => [E(tt, lnOf(tt, 'esp_task_wdt_reset'), 'trabalho'), E(tt, lnOf(tt, '== 2'), 'trabalho'), E(tt, lnOf(tt, 'calcula_algo'), 'trabalho'),
+      E(ca, lnOf(ca, 'acc +='), 'trabalho', 20000), E(ca, last(ca), 'trabalho')];
+    let c1 = [];
+    for (let k = 0; k < 6; k++) c1 = c1.concat(volta());
+    if (reason === 6) {   /* g_demo_modo = 1: entra em funcao_que_trava e fica no laco ate o watchdog */
+      c1.push(E(tt, lnOf(tt, 'esp_task_wdt_reset'), 'trabalho'), E(tt, lnOf(tt, 'funcao_que_trava'), 'trabalho'), E(tv, first(tv), 'trabalho'));
+      for (let k = 0; k < 40; k++) c1.push(E(tv, lnOf(tv, 'while'), 'trabalho'), E(tv, lnOf(tv, 'g_giros'), 'trabalho'));
+    } else if (reason === 4) {   /* g_demo_modo = 2: escreve no ponteiro nulo */
+      c1.push(E(tt, lnOf(tt, 'esp_task_wdt_reset'), 'trabalho'), E(tt, lnOf(tt, '== 2'), 'trabalho'), E(tt, lnOf(tt, 'funcao_que_quebra'), 'trabalho'), E(qb, first(qb), 'trabalho'));
+    }
+    let c0 = [];
+    for (let k = 0; k < 20; k++) c0.push(E('tarefa_sensor', first('tarefa_sensor'), 'sensor'), E('tarefa_sensor', lnOf('tarefa_sensor', 'DBG_POINT'), 'sensor'), ...(k % 2 ? [] : [E('tarefa_contador', first('tarefa_contador'), 'contador')]));
+    /* tarefa parada: a ultima entrada dela e a linha onde parou */
+    for (const st of stopFor || []) (st.task === 'trabalho' || st.task === 'loopTask' ? c1 : c0).push([st.fn, st.h, 1]);
+    return [c0, c1].map(c => c.filter(Boolean).slice(-128).flat());
+  }
+
   function reboot(reason, lastFn) {
     const before = up();
+    trailLast = trailSeq(reason);
     const s1 = [], s0 = [], h32 = v => hex([v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24]);
     for (let k = 0; k < 64; k++) {
       s0.push(h32(inFn('esp_vApplicationIdleHook') || inFn('prvIdleTask')) + h32(fa('prvIdleTask', 20)) + h32(H.IDLE0));
@@ -349,6 +373,9 @@
         for (const a2 in covAcc) if (covAcc[a2] >= 1) hx += h32(+a2) + h32(Math.floor(covAcc[a2]));
         return { on: covOn, full: false, next: -1, hex: hx };
       }
+      case 'trail':
+        if (a.last) return { on: true, cores: trailLast || [null, null] };
+        return { on: true, cores: trailSeq(0, stops) };
       case 'lplog': {
         const first = logSeq - logRecs.length;
         let since = a.since || 0;

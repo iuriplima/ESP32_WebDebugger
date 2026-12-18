@@ -25,6 +25,7 @@
 #include "freertos/task.h"
 #include "webdbg_priv.h"
 #include "esp_heap_caps.h"
+#include "esp_system.h"
 #if __XTENSA__
 #include "esp_debug_helpers.h"
 #include "xtensa/hal.h"
@@ -37,8 +38,22 @@
 
 #define NOINSTR __attribute__((no_instrument_function))
 
-/* != 0: ha ponto, passo ou outra coisa ligada e o gancho precisa olhar o bloco (o assembly le isto) */
+/* != 0: o gancho precisa olhar o bloco (o assembly le isto). Bit 0: so o caminho ate a falha (o gancho
+ * do Xtensa grava ali mesmo); bit 1: ponto, passo, log ou cobertura (parte lenta). */
+#define HOT_TRAIL 1u
+#define HOT_SLOW  2u
 DRAM_ATTR volatile uint32_t webdbg_hot;
+
+/* Caminho ate a falha, na .noinit (RAM interna que o boot nao zera): sobrevive a panic e watchdog. */
+#define TRAIL_MAGIC 0x4C525457u   /* "WTRL" */
+typedef struct {
+    uint32_t magic;
+    uint32_t pos[WEBDBG_CORES];                  /* proxima posicao (cresce sempre) */
+    uint32_t e[WEBDBG_CORES][WEBDBG_TRAIL_N][3];  /* endereco, tarefa, repeticoes seguidas */
+} trail_t;
+static __NOINIT_ATTR trail_t s_trail;
+static trail_t *s_trail_last;                    /* copia do caminho de antes do reset (ou NULL) */
+static DRAM_ATTR volatile bool s_trail_on;
 
 static DRAM_ATTR uint32_t s_fbp[WEBDBG_MAX_FBP];
 static DRAM_ATTR volatile int s_fbp_count;
@@ -64,7 +79,7 @@ IRAM_ATTR NOINSTR void webdbg_trace_pc_slow(uint32_t site, uint32_t sp, const ui
 /* chamado com s_mux tomado, ou onde a corrida nao importa */
 static inline void hot_update(void)
 {
-    webdbg_hot = (s_fbp_count || s_step_count || s_lp_count || s_cov_on) ? 1 : 0;
+    webdbg_hot = (s_trail_on ? HOT_TRAIL : 0) | ((s_fbp_count || s_step_count || s_lp_count || s_cov_on) ? HOT_SLOW : 0);
 }
 
 static inline __attribute__((always_inline)) uint32_t cur_sp(void)
@@ -296,6 +311,25 @@ IRAM_ATTR NOINSTR void __cyg_profile_func_exit(void *this_fn, void *call_site)
     (void)call_site;
 }
 
+/* Caminho: o bloco entra no anel do nucleo; repetido seguido (laco), so soma. Cada nucleo escreve no
+ * seu anel; uma interrupcao no meio pode estragar uma entrada, nada mais. */
+static inline __attribute__((always_inline)) void trail_rec(uint32_t site)
+{
+    int c = xPortGetCoreID();
+    uint32_t task = (uint32_t)WEBDBG_CURRENT_TCB[c];
+    uint32_t p = s_trail.pos[c];
+    uint32_t *last = s_trail.e[c][(p - 1) & (WEBDBG_TRAIL_N - 1)];
+    if (p && last[0] == site && last[1] == task) {
+        last[2]++;
+        return;
+    }
+    uint32_t *e = s_trail.e[c][p & (WEBDBG_TRAIL_N - 1)];
+    e[0] = site;
+    e[1] = task;
+    e[2] = 1;
+    s_trail.pos[c] = p + 1;
+}
+
 #if __XTENSA__
 /* -fsanitize-coverage=trace-pc: o compilador chama isto no inicio de cada bloco de codigo (cada if,
  * else, volta de laco, case, entrada de funcao...). O endereco de retorno identifica o bloco; a pagina
@@ -303,10 +337,17 @@ IRAM_ATTR NOINSTR void __cyg_profile_func_exit(void *this_fn, void *call_site)
  * enderecos dos blocos que comecam nela. A tarefa para ANTES de executar a linha. */
 IRAM_ATTR NOINSTR void __sanitizer_cov_trace_pc(void)
 {
-    if (!webdbg_hot) {
-        return;   /* caminho comum: nada ligado */
+    uint32_t hot = webdbg_hot;
+    if (!hot) {
+        return;   /* nada ligado */
     }
-    webdbg_trace_pc_slow((uint32_t)__builtin_return_address(0), cur_sp(), NULL);
+    uint32_t site = (uint32_t)__builtin_return_address(0);
+    if (hot & HOT_TRAIL) {
+        trail_rec(site);
+    }
+    if (hot & HOT_SLOW) {
+        webdbg_trace_pc_slow(site, cur_sp(), NULL);
+    }
 }
 #endif
 
@@ -382,6 +423,11 @@ IRAM_ATTR NOINSTR static void cov_hit(uint32_t site)
 IRAM_ATTR NOINSTR void webdbg_trace_pc_slow(uint32_t site, uint32_t sp, const uint32_t *sregs)
 {
     s_tpc_seen = true;
+#if !__XTENSA__
+    if (s_trail_on) {
+        trail_rec(site);   /* no RISC-V o gancho em assembly vem sempre para ca */
+    }
+#endif
     if (s_lp_count) {
         lp_hit(site);
     }
@@ -500,6 +546,57 @@ int webdbg_lp_set(const webdbg_lp_t *lp, int n)
     hot_update();
     taskEXIT_CRITICAL(&s_mux);
     return n;
+}
+
+void webdbg_trail_boot(void)
+{
+    static bool done;
+    if (done) {
+        return;
+    }
+    done = true;
+    esp_reset_reason_t r = esp_reset_reason();
+    if (s_trail.magic == TRAIL_MAGIC && r != ESP_RST_POWERON && r != ESP_RST_DEEPSLEEP && r != ESP_RST_UNKNOWN) {
+        s_trail_last = heap_caps_malloc(sizeof(trail_t), MALLOC_CAP_8BIT);
+        if (s_trail_last) {
+            memcpy(s_trail_last, &s_trail, sizeof(trail_t));
+        }
+    }
+    memset(&s_trail, 0, sizeof(s_trail));
+    s_trail.magic = TRAIL_MAGIC;
+    webdbg_trail_enable(WEBDBG_TRAIL);
+}
+
+bool webdbg_trail_on(void)
+{
+    return s_trail_on;
+}
+
+void webdbg_trail_enable(bool on)
+{
+    taskENTER_CRITICAL(&s_mux);
+    s_trail_on = on;
+    hot_update();
+    taskEXIT_CRITICAL(&s_mux);
+}
+
+int webdbg_trail_get(bool last, int core, uint32_t *out, int max)
+{
+    const trail_t *t = last ? s_trail_last : &s_trail;
+    if (!t || core < 0 || core >= WEBDBG_CORES || t->magic != TRAIL_MAGIC) {
+        return -1;
+    }
+    uint32_t pos = t->pos[core], n = pos < WEBDBG_TRAIL_N ? pos : WEBDBG_TRAIL_N;
+    if ((uint32_t)max < n) {
+        n = max;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t *e = t->e[core][(pos - n + i) & (WEBDBG_TRAIL_N - 1)];
+        out[3 * i] = e[0];
+        out[3 * i + 1] = e[1];
+        out[3 * i + 2] = e[2];
+    }
+    return (int)n;
 }
 
 int webdbg_cov_set(bool on, int hint, bool reset)

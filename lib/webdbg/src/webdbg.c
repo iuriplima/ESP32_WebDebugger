@@ -88,6 +88,7 @@ static esp_err_t start_mode(int mode)
 /* Chamada a mao (sem o lib_deps): no modo automatico decide na hora pelo estado do Wi-Fi. */
 esp_err_t webdbg_start(void)
 {
+    webdbg_trail_boot();
 #if WEBDBG_WIFI_MODE == 3
     return start_mode(webdbg_wifi_decide(0));
 #else
@@ -114,6 +115,7 @@ static void auto_task(void *arg)
 
 void webdbg_autostart(void)
 {
+    webdbg_trail_boot();   /* antes do setup(): o caminho de antes do reset ainda esta intacto */
     xTaskCreatePinnedToCore(auto_task, "webdbg_auto", 4096, NULL, 2, NULL,
                             WEBDBG_CORES > 1 ? WEBDBG_SERVER_CORE : 0);
 }

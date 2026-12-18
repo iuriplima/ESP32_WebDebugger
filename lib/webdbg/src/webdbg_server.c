@@ -599,6 +599,32 @@ static void cmd_covget(int id, const cJSON *rq, sb_t *o)
     sb_printf(o, "\"}");
 }
 
+/* {"cmd":"trail","last":bool,"on":bool?}: caminho (ultimos blocos de cada nucleo), o atual ou o de antes
+ * do reset; "on" liga/desliga a gravacao */
+static void cmd_trail(int id, const cJSON *rq, sb_t *o)
+{
+    static uint32_t e[3 * WEBDBG_TRAIL_N];
+    const cJSON *on = cJSON_GetObjectItemCaseSensitive(rq, "on");
+    if (cJSON_IsBool(on)) {
+        webdbg_trail_enable(cJSON_IsTrue(on));
+    }
+    bool last = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(rq, "last"));
+    sb_printf(o, "{\"id\":%d,\"ok\":true,\"on\":%s,\"cores\":[", id, webdbg_trail_on() ? "true" : "false");
+    for (int c = 0; c < WEBDBG_CORES; c++) {
+        int n = webdbg_trail_get(last, c, e, WEBDBG_TRAIL_N);
+        if (n < 0) {
+            sb_printf(o, "%snull", c ? "," : "");
+            continue;
+        }
+        sb_printf(o, "%s[", c ? "," : "");
+        for (int i = 0; i < n; i++) {
+            sb_printf(o, "%s%" PRIu32 ",%" PRIu32 ",%" PRIu32, i ? "," : "", e[3 * i], e[3 * i + 1], e[3 * i + 2]);
+        }
+        sb_printf(o, "]");
+    }
+    sb_printf(o, "]}");
+}
+
 /* {"cmd":"lplog","since":numero}: registros dos pontos de log desde esse numero */
 static void cmd_lplog(int id, const cJSON *rq, sb_t *o)
 {
@@ -733,6 +759,8 @@ static void dispatch(const cJSON *rq, sb_t *o)
         cmd_lp(id, rq, o);
     } else if (!strcmp(cmd, "lplog")) {
         cmd_lplog(id, rq, o);
+    } else if (!strcmp(cmd, "trail")) {
+        cmd_trail(id, rq, o);
     } else if (!strcmp(cmd, "cov")) {
         cmd_cov(id, rq, o);
     } else if (!strcmp(cmd, "covget")) {
