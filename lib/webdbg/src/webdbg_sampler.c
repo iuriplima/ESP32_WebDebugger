@@ -16,6 +16,7 @@
  */
 #include <string.h>
 #include "esp_attr.h"
+#include "freertos/FreeRTOS.h"   /* antes do esp_freertos_hooks.h: no S3 a ordem inversa da aviso */
 #include "esp_freertos_hooks.h"
 #include "esp_log.h"
 #include "esp_system.h"

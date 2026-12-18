@@ -12,6 +12,7 @@
 #    "rows":[end,arquivo,linha, ...]}   (arquivo -1 = fora do projeto, -2 = fim de sequencia)
 #
 # Teste fora do PlatformIO:  python webdbg_symbols.py <firmware.elf> <pasta do projeto>
+import bisect
 import gzip
 import hashlib
 import json
@@ -46,6 +47,14 @@ class Elf:
         for s, n in zip(self.sh, self.secname):
             if n == name:
                 return s
+        return None
+
+    def read(self, addr, n):
+        """n bytes do endereco addr (secoes carregadas com conteudo no arquivo), ou None."""
+        for s in self.sh:
+            if s[1] not in (0, 8) and s[2] & 2 and s[3] <= addr and addr + n <= s[3] + s[5]:
+                o = s[4] + addr - s[3]
+                return self.d[o:o + n]
         return None
 
     def symbols(self):
@@ -200,7 +209,7 @@ def line_programs(elf, comp_dir, cus=None):
         unit_off = p - sec[4]
         cu_dir, producer = (cus or {}).get(unit_off, ("", ""))
         comp_dir = cu_dir or base_dir
-        instrumented = "-finstrument-functions" in producer
+        instrumented = "-fsanitize-coverage=trace-pc" in producer or "-finstrument-functions" in producer
         unit_len, = struct.unpack_from(E + "I", d, p)
         p += 4
         if unit_len >= 0xFFFFFFF0:
@@ -302,6 +311,56 @@ def line_programs(elf, comp_dir, cus=None):
         p = unit_end
 
 
+def hook_sites(elf, start, size, hook):
+    """Enderecos de retorno das chamadas ao gancho (__sanitizer_cov_trace_pc) dentro de uma funcao.
+    O gancho recebe esse endereco (__builtin_return_address) e o compara com os pontos ligados.
+    Xtensa: CALL8 direto ou L32R aN,<literal com o endereco do gancho> + CALLX8 aN (chamada longa).
+    RISC-V: JAL ra ou AUIPC ra + JALR ra."""
+    code = elf.read(start, size)
+    if not code:
+        return []
+    sites = set()
+    if elf.machine == 94:   # Xtensa
+        for i in range(len(code) - 2):
+            ins = code[i] | code[i + 1] << 8 | code[i + 2] << 16
+            pc = start + i
+            if ins & 0x3F == 0x25:                      # CALL8: op0=0101, n=10
+                off = ins >> 6
+                if off & 0x20000:
+                    off -= 0x40000
+                if ((pc & ~3) + (off << 2) + 4) & 0xFFFFFFFF == hook:
+                    sites.add(pc + 3)
+            elif ins & 0xF == 0x1:                      # L32R at, literal
+                t = (ins >> 4) & 0xF
+                lit = (((pc + 3) & ~3) + (((ins >> 8) << 2) - 0x40000)) & 0xFFFFFFFF
+                v = elf.read(lit, 4)
+                if v and struct.unpack("<I", v)[0] == hook:
+                    for j in range(i + 3, min(i + 24, len(code) - 2)):
+                        if code[j] == 0xE0 and code[j + 1] == t and code[j + 2] == 0:   # CALLX8 at
+                            sites.add(start + j + 3)
+                            break
+    elif elf.machine == 243:   # RISC-V
+        for i in range(0, len(code) - 3, 2):
+            ins, = struct.unpack_from("<I", code, i)
+            pc = start + i
+            if ins & 0xFFF == 0x0EF:                    # JAL ra
+                imm = (((ins >> 31) & 1) << 20 | ((ins >> 12) & 0xFF) << 12 | ((ins >> 20) & 1) << 11
+                       | ((ins >> 21) & 0x3FF) << 1)
+                if imm & 0x100000:
+                    imm -= 0x200000
+                if (pc + imm) & 0xFFFFFFFF == hook:
+                    sites.add(pc + 4)
+            elif ins & 0xFFF == 0x097 and i + 8 <= len(code):   # AUIPC ra + JALR ra, lo(ra)
+                ins2, = struct.unpack_from("<I", code, i + 4)
+                if ins2 & 0xFFFFF == 0x080E7:
+                    lo = ins2 >> 20
+                    if lo & 0x800:
+                        lo -= 0x1000
+                    if (pc + (ins & 0xFFFFF000) + lo) & 0xFFFFFFFF == hook:
+                        sites.add(pc + 8)
+    return sorted(sites)
+
+
 def build_doc(elf_bytes, project_dir):
     elf = Elf(elf_bytes)
     funcs, objs = elf.symbols()
@@ -351,10 +410,33 @@ def build_doc(elf_bytes, project_dir):
     for name, addr, _size in funcs:
         if addr in first_at:
             fe += (addr,) + first_at[addr]
+
+    # Pontos de parada por linha: cada chamada ao gancho de bloco (-fsanitize-coverage=trace-pc) nas
+    # funcoes do projeto, com a linha a que o compilador a atribuiu (a do inicio do bloco).
+    bp = []
+    hook = next((a for n, a, _s in funcs if n == "__sanitizer_cov_trace_pc"), None)
+    if hook is not None:
+        row_addr = [r[0] for r in all_rows]
+        seen = set()   # dois simbolos no mesmo endereco (apelidos) dariam o mesmo ponto duas vezes
+        for _name, addr, size in funcs:
+            if addr not in first_at or not first_at[addr][2] or addr in seen:
+                continue
+            seen.add(addr)
+            for site in hook_sites(elf, addr, size, hook):
+                k = bisect.bisect_right(row_addr, site - 1) - 1   # a instrucao de chamada (site - 1)
+                # bloco atribuido a um header de fora do projeto (funcao inline, ex. xTaskCreate):
+                # vale a ultima linha do projeto antes dele na mesma funcao, ou a linha da funcao
+                while k >= 0 and all_rows[k][0] >= addr and all_rows[k][1] < 0:
+                    k -= 1
+                if k >= 0 and all_rows[k][0] >= addr and all_rows[k][1] >= 0:
+                    bp += (site, all_rows[k][1], all_rows[k][2])
+                else:
+                    bp += (site, first_at[addr][0], first_at[addr][1])
+
     rel = [os.path.relpath(f, project_dir).replace("\\", "/") for f in files]
     arch = {94: "xtensa", 243: "riscv"}.get(elf.machine, "m%d" % elf.machine)
-    return {"v": 2, "sha": hashlib.sha256(elf_bytes).hexdigest(), "arch": arch, "f": funcs, "o": objs,
-            "files": rel, "src": src, "rows": flat, "fe": fe}
+    return {"v": 3, "sha": hashlib.sha256(elf_bytes).hexdigest(), "arch": arch, "f": funcs, "o": objs,
+            "files": rel, "src": src, "rows": flat, "fe": fe, "bp": bp}
 
 
 # ------------------------------------------------------------------------------------- firmware.bin
@@ -386,6 +468,7 @@ if __name__ == "__main__" and len(sys.argv) == 3:
     print("funcoes:", len(doc["f"]), "variaveis:", len(doc["o"]), "linhas:", len(doc["rows"]) // 3)
     fe = [doc["fe"][i:i + 4] for i in range(0, len(doc["fe"]), 4)]
     print("funcoes do projeto:", len(fe), "| com gancho (aceitam ponto de parada):", sum(x[3] for x in fe))
+    print("pontos de parada por linha (chamadas ao gancho de bloco):", len(doc["bp"]) // 3)
     for f, s in zip(doc["files"], doc["src"]):
         print("  %-50s %6d bytes" % (f, len(s)))
     gz = gzip.compress(json.dumps(doc, separators=(",", ":")).encode(), 9)

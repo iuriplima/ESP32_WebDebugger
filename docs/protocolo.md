@@ -15,17 +15,17 @@ da memória (little-endian).
 
 | Comando | Parâmetros | Resposta |
 |---|---|---|
-| `info` | — | `chip`, `cores`, `arch` (`xtensa`/`riscv`), `idf`, `app`, `ver`, `built`, `elf_sha256`, `reset`, `reset_str`, `uptime_ms`, `tick_hz`, `heap_free`, `heap_min`, `heap_largest`, `net`, `write`, `samples_cap`, `bb`, `fbp` (o projeto tem os ganchos de função) |
+| `info` | — | `chip`, `cores`, `arch` (`xtensa`/`riscv`), `idf`, `app`, `ver`, `built`, `elf_sha256`, `reset`, `reset_str`, `uptime_ms`, `tick_hz`, `heap_free`, `heap_min`, `heap_largest`, `net`, `write`, `samples_cap`, `bb`, `fbp` (o projeto tem os ganchos dos pontos de parada) |
 | `tasks` | — | `tick`, `tasks[]` |
 | `samples` | `since: [seq0, seq1]` | `cores[]`: `first` (nº da 1ª amostra), `n`, `hex` (n × 24 dígitos) |
 | `read` | `addr`, `len` (≤ 1024) | `hex` |
 | `readm` | `items: [[addr, len], ...]` (≤ 64 itens, ≤ 4096 bytes no total) | `vals[]`: hex ou `null` se o endereço não puder ser lido |
 | `write` | `addr`, `hex` | — (só RAM de dados; desligável com `WEBDBG_ALLOW_WRITE=0`) |
-| `points` | — | `points[]` (DBG_POINT): `p` (id), `name`, `file`, `path`, `line`, `hits`, `en`, `paused` (nome da tarefa parada ou `null`); `fbp[]`: endereços das funções com ponto de entrada ativo; `stops[]`: tarefas paradas na entrada de função: `i` (posição), `h`, `task`, `fn`, `caller`, `ms`, `bt[]` (pilha, só Xtensa) |
+| `points` | — | `points[]` (DBG_POINT): `p` (id), `name`, `file`, `path`, `line`, `hits`, `en`, `paused` (nome da tarefa parada ou `null`); `fbp[]`: endereços de parada ativos; `stops[]`: tarefas paradas: `i` (posição), `h`, `task`, `fn` (endereço de parada), `caller` (0 nos pontos por linha), `ms`, `bt[]` (pilha, só Xtensa) |
 | `point` | `p`, `en` | ativa/desativa o DBG_POINT |
 | `go` | `p` | solta a tarefa parada no DBG_POINT |
-| `fbp` | `set: [end, ...]` (≤ 16) | troca a lista de funções com ponto de parada na entrada |
-| `fgo` | `i` (`-1` = todas) | solta a tarefa parada na entrada de função |
+| `fbp` | `set: [end, ...]` (≤ 32) | troca a lista de endereços de parada. Cada endereço é o de retorno de uma chamada a `__sanitizer_cov_trace_pc` (o `bp` do `/symbols.json` diz a linha de cada um); num firmware com `-finstrument-functions`, o endereço da função |
+| `fgo` | `i` (`-1` = todas) | solta a tarefa parada num ponto de parada |
 | `blackbox` | — | `valid`, `reason`, `reason_str`, `uptime_ms`, `cores[]` (`seq`, `n`, `hex`), `names[]` (`[tcb, "nome"]`) |
 | `coredump` | — | `present`, `size`, `valid`, `task`, `pc`, `elf_sha256`; Xtensa: `cause`, `vaddr`, `bt[]`, `corrupted`; RISC-V: `mcause`, `mtval`, `ra`, `sp`, `stack` (hex) |
 | `coredump_erase` | — | — |
@@ -58,4 +58,4 @@ próximo `since`; se ela atrasar, o ESP devolve a partir da mais antiga que aind
 |---|---|
 | `GET /` | a página |
 | `GET /coredump.bin` | o core dump cru da flash, para `esp-coredump info_corefile -t raw -c coredump.bin firmware.elf` |
-| `GET /symbols.json` | nomes, fontes do projeto e mapa endereço → linha (gzip), acrescentados ao `firmware.bin` pelo `scripts/webdbg_symbols.py`; 404 se o firmware não tiver |
+| `GET /symbols.json` | nomes, fontes do projeto e mapa endereço → linha (gzip), acrescentados ao `firmware.bin` pelo `lib/webdbg/tools/webdbg_symbols.py`; `bp` = trincas (endereço de parada, arquivo, linha); 404 se o firmware não tiver |

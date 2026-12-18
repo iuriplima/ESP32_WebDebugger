@@ -103,12 +103,13 @@ Com a linha ativa, a biblioteca faz sozinha (pelo `lib/webdbg/extra_script.py`):
 - **portal cativo:** ao entrar na rede, o celular ou o PC abre a página sozinho. Com a rede própria,
   o depurador cuida de tudo. Com a rede do projeto, ele se pendura no `WebServer` do projeto
   quando o projeto chama `begin()` (as rotas do projeto não mudam);
-- **pontos de parada:** compila os fontes do projeto com `-finstrument-functions`;
+- **pontos de parada:** compila os fontes do projeto (`src/` e as bibliotecas de dentro dele, como
+  `lib/`) com `-fsanitize-coverage=trace-pc`;
 - **nomes e código na página:** acrescenta ao `firmware.bin`, depois do fim da imagem, os nomes, os
   fontes do projeto e o mapa endereço → linha (o bootloader ignora esses bytes).
 
 Opcional, no código: `DBG_TRACE();` registra "arquivo:linha" como o último ponto por onde a tarefa
-passou, e `DBG_POINT("nome");` cria um ponto de parada no meio de uma função. Eles precisam do
+passou, e `DBG_POINT("nome");` cria um ponto de parada com nome e contador de passagens. Eles precisam do
 `#include "webdbg.h"`. Com o `lib_deps` comentado, o projeto continua compilando, mas o depurador não
 sobe.
 
@@ -179,12 +180,14 @@ e publicar o conteúdo de `demo/_site` no branch `gh-pages` do repositório.
 | Aba | Conteúdo |
 |---|---|
 | **Tarefas** | Cada tarefa do FreeRTOS: estado, núcleo, prioridade, CPU %, sobra de pilha, onde está agora, função em que passa mais tempo e o último `DBG_TRACE()` |
-| **Código** | Os arquivos do projeto, com realce. Clicar no ○ da primeira linha de uma função liga um ponto de parada: a tarefa que entrar nela fica parada até clicar em Continuar (o resto segue rodando), e o topo da página mostra quem parou, quem chamou e a pilha. Os ◇ são os `DBG_POINT`. Uma faixa azul mostra em que linhas o processador passa mais tempo |
+| **Código** | Os arquivos `.c`/`.cpp` do projeto, com realce. Clicar no ○ de uma linha liga um ponto de parada nela: a tarefa que chegar na linha fica parada antes de executá-la até clicar em Continuar (o resto segue rodando), e o topo da página mostra quem parou, onde e a pilha. Os ◇ são os `DBG_POINT`. Uma faixa azul mostra em que linhas o processador passa mais tempo |
 | **Onde está** | Por núcleo: o que está rodando agora, % por tarefa e as funções que mais aparecem. Avisa "parece preso" quando uma função ocupa 90%+ do núcleo por 2 s |
 | **Variáveis** | Procura variáveis globais e `static` pelo nome, mostra o valor ao vivo (com gráfico) e permite alterar. Tipos: inteiros, float, bool, texto, hex, vetores (`índice=valor` para alterar um item) |
-| **Pontos de parada** | Lista dos pontos de função ativos e dos `DBG_POINT("nome")`, com passagens e situação |
+| **Pontos de parada** | Lista das linhas com ponto de parada e dos `DBG_POINT("nome")`, com passagens e situação |
 | **Caixa-preta e core dump** | As últimas amostras de cada núcleo antes do último reset (sobrevivem ao reset na memória RTC), e o core dump da flash com a pilha de chamadas. Dá para baixar o core dump |
 | **Memória** | Leitura de qualquer endereço de RAM ou flash de dados, por endereço ou nome de variável |
+
+O botão 🌙 no topo liga o modo noturno (sem escolher, a página segue o tema do sistema).
 
 Os nomes de função vêm com "arquivo:linha" clicável, que abre a linha na aba Código. Num firmware
 sem os dados embutidos, o botão **Carregar .elf** traz os nomes à mão
@@ -196,9 +199,11 @@ sem os dados embutidos, o botão **Carregar .elf** traz os nomes à mão
   frame salvo da tarefa interrompida, o PC e o endereço de retorno. Isso roda nos dois núcleos e
   alimenta "Onde está", a CPU %, a faixa de tempo por linha e a caixa-preta. O gancho fica na IRAM
   para não travar durante gravações na flash.
-- **Pontos de parada:** com `-finstrument-functions`, o compilador chama
-  `__cyg_profile_func_enter` no início de cada função do projeto. Se a função estiver na lista
-  ligada pela página, a tarefa dorme ali até o Continuar.
+- **Pontos de parada:** com `-fsanitize-coverage=trace-pc`, o compilador chama
+  `__sanitizer_cov_trace_pc` no início de cada bloco de código do projeto (entrada de função, cada
+  `if`/`else`, volta de laço, `case`...). Na compilação, o script acha no `.elf` o endereço de cada
+  chamada e a linha dela; clicar numa linha manda ao ESP32 os endereços dos blocos que começam ali.
+  Se o endereço estiver na lista, a tarefa dorme ali até o Continuar.
 - **Caixa-preta:** as últimas 64 amostras de cada núcleo e os nomes das tarefas ficam numa área
   da memória RTC que não é zerada no reset.
 - **Dados de depuração:** `lib/webdbg/tools/webdbg_symbols.py` lê do `.elf` a tabela de símbolos e,
@@ -210,10 +215,12 @@ sem os dados embutidos, o botão **Carregar .elf** traz os nomes à mão
 
 ## Limitações conhecidas
 
-- **Pontos de parada:** só na entrada de funções dos fontes do projeto (bibliotecas de `lib/` ficam
-  sem o gancho e aparecem com "·") e nos `DBG_POINT`. Sem JTAG não dá para parar no meio de uma
-  linha qualquer, andar passo a passo nem ver variáveis locais. Não ponha ponto numa função
-  chamada com interrupções desligadas ou dentro de seção crítica.
+- **Pontos de parada:** nas linhas onde começa um bloco de código (as que têm ○). Declarações,
+  comentários, continuação de uma expressão e linhas que o otimizador juntou com outras não têm.
+  No máximo 32 endereços ligados ao mesmo tempo (uma linha pode ter mais de um). Bibliotecas
+  baixadas (`.pio/libdeps`) e o framework ficam sem os ganchos. Sem JTAG não dá para andar passo a
+  passo nem ver variáveis locais. Não ponha ponto em código que roda com interrupções desligadas
+  ou dentro de seção crítica.
 - **Partida automática:** se o projeto só ligar o Wi-Fi depois de 5 s, o depurador já terá criado a
   rede própria. Nesse caso force o modo com `-DWEBDBG_WIFI_MODE=2` (espera o Wi-Fi do projeto) ou
   aumente `-DWEBDBG_AUTO_WAIT_MS`. O portal só se pendura no `WebServer` do Arduino.

@@ -6,7 +6,12 @@
 <title>ESP32 Web Debugger</title>
 <style>
 :root{--bg:#f5f6f8;--card:#fff;--fg:#1c2230;--mut:#667085;--line:#e2e5ea;--acc:#2563eb;--accbg:#e8efff;--ok:#15803d;--warn:#b45309;--bad:#b91c1c;--badbg:#fdecec;--bar:#93b4f5;--mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace}
-@media (prefers-color-scheme:dark){:root{--bg:#0e1117;--card:#161a22;--fg:#e5e8ee;--mut:#98a2b3;--line:#272d38;--acc:#6ea8fe;--accbg:#1b2638;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--badbg:#3a1d1d;--bar:#3b5f9e}}
+/* modo noturno: segue o sistema, ou o botao do topo (data-theme no <html>) */
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0e1117;--card:#161a22;--fg:#e5e8ee;--mut:#98a2b3;--line:#272d38;--acc:#6ea8fe;--accbg:#1b2638;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--badbg:#3a1d1d;--bar:#3b5f9e}}
+:root[data-theme=dark]{--bg:#0e1117;--card:#161a22;--fg:#e5e8ee;--mut:#98a2b3;--line:#272d38;--acc:#6ea8fe;--accbg:#1b2638;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--badbg:#3a1d1d;--bar:#3b5f9e}
+:root{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark}}
 *{box-sizing:border-box}
 body{margin:0;font:14px/1.45 system-ui,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
 header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:8px 16px}
@@ -67,7 +72,8 @@ canvas.spark{vertical-align:middle}
 .ln.flash{animation:fl 1.2s}
 @keyframes fl{from{background:var(--accbg)}to{background:transparent}}
 .tk-c{color:#6a9955}.tk-s{color:#c2410c}.tk-k{color:#7c3aed}.tk-p{color:#0e7490}.tk-n{color:#0369a1}
-@media (prefers-color-scheme:dark){.tk-c{color:#7fb36b}.tk-s{color:#f0a070}.tk-k{color:#c4a0ff}.tk-p{color:#5fc8d8}.tk-n{color:#7cc4f5}}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .tk-c{color:#7fb36b}:root:not([data-theme=light]) .tk-s{color:#f0a070}:root:not([data-theme=light]) .tk-k{color:#c4a0ff}:root:not([data-theme=light]) .tk-p{color:#5fc8d8}:root:not([data-theme=light]) .tk-n{color:#7cc4f5}}
+:root[data-theme=dark] .tk-c{color:#7fb36b}:root[data-theme=dark] .tk-s{color:#f0a070}:root[data-theme=dark] .tk-k{color:#c4a0ff}:root[data-theme=dark] .tk-p{color:#5fc8d8}:root[data-theme=dark] .tk-n{color:#7cc4f5}
 #stops .alert{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
 .loc{color:var(--mut);font-size:12px;margin-left:4px}
 @media (max-width:640px){main{padding:10px}.grid{grid-template-columns:1fr}.hide-sm{display:none}.codegrid{grid-template-columns:1fr}}
@@ -82,6 +88,7 @@ canvas.spark{vertical-align:middle}
     <span id="helf" class="small"></span>
     <label class="b small" title="Arquivo .pio/build/&lt;env&gt;/firmware.elf do mesmo build gravado no chip">Carregar .elf<input id="elfin" type="file" accept=".elf" hidden></label>
     <a id="happ" class="b small" hidden style="text-decoration:none;color:inherit" title="Página da aplicação, na porta 80">Página da aplicação</a>
+    <button class="b small" id="btheme" title="Modo noturno / modo claro">🌙</button>
     <button class="b small dan" id="brst" title="Reinicia o ESP32">Reiniciar ESP32</button>
   </div>
   <nav id="tabs">
@@ -104,7 +111,7 @@ canvas.spark{vertical-align:middle}
     <div class="card" style="padding:0">
       <div class="row" style="padding:10px 14px 6px;margin:0">
         <b id="cname" class="mono"></b>
-        <span class="mut small">○ clique para parar quando alguma tarefa entrar na função · ◇ DBG_POINT · faixa azul = onde o processador passa mais tempo (3 s)</span>
+        <span class="mut small">○ clique para parar quando uma tarefa chegar na linha · ◇ DBG_POINT · faixa azul = onde o processador passa mais tempo (3 s)</span>
         <label class="small" style="margin-left:auto" title="Quando uma tarefa parar num ponto, abre esta aba no arquivo e na linha"><input type="checkbox" id="autostop" checked> abrir o código quando uma tarefa parar</label>
       </div>
       <div id="cnote" class="small" style="padding:0 14px 8px"></div>
@@ -299,6 +306,8 @@ const Core = (() => {
   /* Nomes C++ simples (_Z8loopTaskPv -> loopTask, _ZN6Stream4readEv -> Stream::read).
    * Casos que este leitor nao entende (templates, operadores, std::) ficam como estao. */
   function demangle(n) {
+    /* copias que o GCC faz ao otimizar (calcula_algo.constprop.0, ou $constprop$0 no Xtensa): o nome do fonte */
+    n = n.replace(/([.$](constprop|isra|part|cold|lto_priv)([.$]\d+)?)+$/, '');
     if (n.length < 3 || n[0] !== '_' || n[1] !== 'Z') return n;
     let i = 2;
     const parts = [];
@@ -549,21 +558,32 @@ function locHtml(addr) {
   const r = St.dbg && St.dbg.lineOf(addr);
   return r ? ` <a href="#" class="loc" data-goto="${r.f}:${r.l}">${esc(baseName(St.dbg.files[r.f]))}:${r.l}</a>` : '';
 }
-/* Dados de depuracao embutidos no firmware: fontes, linhas e entradas de funcao */
+/* Dados de depuracao embutidos no firmware: fontes, linhas, entradas de funcao e pontos de parada.
+ * Ponto de parada = linha ("f:l"); cada linha tem os enderecos (sites) que o ESP compara:
+ *   firmware novo (d.bp): enderecos de retorno das chamadas ao gancho de bloco, em qualquer linha que
+ *     comece um bloco (siteIsRet: o endereco aponta para depois da chamada);
+ *   firmware antigo (so d.fe): o endereco da funcao, so na linha da funcao. */
 function buildDbg(d) {
   if (!d.files || !d.rows || !d.fe) return null;
   const lines = d.src.map(t => t.split(/\r?\n/));
   const nameOf = new Map(d.f.map(([n, a]) => [a, Core.demangle(n)]));
-  const fe = new Map(), byName = new Map();
+  const fe = new Map();
+  const lineSites = new Map(), siteLine = new Map();
+  const add = (s, f, l) => { const k = f + ':' + l; if (!lineSites.has(k)) lineSites.set(k, []); lineSites.get(k).push(s); siteLine.set(s, { f, l }); };
   for (let i = 0; i + 3 < d.fe.length; i += 4) {
     const [a, f, l, inst] = d.fe.slice(i, i + 4);
     const name = nameOf.get(a) || hex8(a);
     const e = { a, f, l: Core.declLine(lines[f], l, name), inst: !!inst, name };
     fe.set(a, e);
-    if (e.inst && !byName.has(name)) byName.set(name, a);
+    if (e.inst && !d.bp) add(a, e.f, e.l);
   }
-  return { files: d.files, lines, lineOf: Core.makeLineMap(d.rows), fe, byName };
+  if (d.bp) for (let i = 0; i + 2 < d.bp.length; i += 3) add(d.bp[i], d.bp[i + 1], d.bp[i + 2]);
+  return { files: d.files, lines, lineOf: Core.makeLineMap(d.rows), fe, lineSites, siteLine, siteIsRet: !!d.bp };
 }
+/* funcao e linha de um endereco de parada (site) */
+const siteFn = a => fnOf(St.dbg && St.dbg.siteIsRet ? a - 1 : a);
+const siteLoc = a => St.dbg && St.dbg.siteLine.get(a);
+const isSource = f => /\.(c|cc|cpp|cxx|ino)$/i.test(f);
 /* indice do arquivo de um __FILE__ (caminho absoluto ou relativo) */
 function fileIdxOf(path) {
   if (!St.dbg || !path) return -1;
@@ -573,19 +593,30 @@ function fileIdxOf(path) {
   return i;
 }
 
-/* Pontos de parada de funcao: guardados por NOME (o endereco muda a cada build) */
-const fbpKey = () => 'webdbg.fbp.' + (St.info ? St.info.app : 'x');
+/* Pontos de parada: St.fbp = linhas "f:l" ligadas. Guardados como "arquivo:linha" (o endereco muda a
+ * cada build; a linha so muda se o codigo mudar). O ESP recebe os enderecos das linhas (no maximo 32). */
+const MAX_SITES = 32;
+const fbpKey = () => 'webdbg.bp.' + (St.info ? St.info.app : 'x');
 function loadFbp() {
   St.fbp = new Set();
   if (!St.dbg) return;
-  for (const n of LS.get(fbpKey(), [])) { const a = St.dbg.byName.get(n); if (a !== undefined) St.fbp.add(a); }
+  for (const s of LS.get(fbpKey(), [])) {
+    if (typeof s !== 'string') continue;
+    const i = s.lastIndexOf(':'), f = St.dbg.files.indexOf(s.slice(0, i)), k = f + ':' + s.slice(i + 1);
+    if (f >= 0 && St.dbg.lineSites.has(k)) St.fbp.add(k);
+  }
 }
-function saveFbp() { LS.set(fbpKey(), [...St.fbp].map(a => St.dbg.fe.get(a).name)); }
-async function syncFbp() { try { await rq('fbp', { set: [...St.fbp] }); } catch (e) { } }
-function toggleFbp(a) {
-  if (St.fbp.has(a)) St.fbp.delete(a);
-  else { if (St.fbp.size >= 16) return alert('No máximo 16 pontos de parada de função ao mesmo tempo.'); St.fbp.add(a); }
+function saveFbp() { LS.set(fbpKey(), [...St.fbp].map(k => { const [f, l] = k.split(':'); return St.dbg.files[f] + ':' + l; })); }
+const fbpSites = () => [...St.fbp].flatMap(k => St.dbg.lineSites.get(k) || []);
+async function syncFbp() { try { await rq('fbp', { set: fbpSites() }); } catch (e) { } }
+function toggleFbp(k) {
+  if (St.fbp.has(k)) St.fbp.delete(k);
+  else {
+    if (fbpSites().length + St.dbg.lineSites.get(k).length > MAX_SITES) return alert('Pontos de parada demais ao mesmo tempo: desligue algum antes.');
+    St.fbp.add(k);
+  }
   saveFbp(); syncFbp(); updateCodeMarks(); renderFileList();
+  if (St.tab === 'points') renderPointsTable();
 }
 function fnOf(addr) { const s = St.sym && St.sym(addr); return s ? s.name : hex8(addr & ~0xf); }
 function taskName(h) { return St.taskName.get(h) || hex8(h); }
@@ -938,8 +969,8 @@ $('vaddbtn').onclick = () => {
 async function pollPoints() {
   const r = await rq('points');
   St.points = r.points; St.stops = r.stops || [];
-  /* depois de um reset o ESP volta sem os pontos de funcao: manda de novo */
-  const dev = (r.fbp || []).slice().sort().join(), mine = [...St.fbp].sort().join();
+  /* depois de um reset o ESP volta sem os pontos: manda de novo */
+  const dev = (r.fbp || []).slice().sort().join(), mine = St.dbg ? fbpSites().sort().join() : dev;
   if (St.dbg && dev !== mine) syncFbp();
   renderStops();
   if (St.tab === 'points') renderPointsTable();
@@ -947,11 +978,11 @@ async function pollPoints() {
 }
 function renderPointsTable() {
   let h = '';
-  if (St.fbp.size) {
-    h += '<tr><th colspan="5">Entrada de função (aba Código)</th></tr>';
-    for (const a of St.fbp) {
-      const e = St.dbg && St.dbg.fe.get(a);
-      h += `<tr><td><b>${esc(e ? e.name : hex8(a))}</b></td><td class="mono small">${e ? `<a href="#" data-goto="${e.f}:${e.l}">${esc(baseName(St.dbg.files[e.f]))}:${e.l}</a>` : ''}</td><td></td><td><input type="checkbox" class="fen" data-a="${a}" checked></td><td></td></tr>`;
+  if (St.fbp.size && St.dbg) {
+    h += '<tr><th colspan="5">Linhas com ponto de parada (aba Código)</th></tr>';
+    for (const k of St.fbp) {
+      const [f, l] = k.split(':').map(Number), sites = St.dbg.lineSites.get(k) || [];
+      h += `<tr><td><b>${esc(sites.length ? siteFn(sites[0]) : '')}</b></td><td class="mono small"><a href="#" data-goto="${f}:${l}">${esc(baseName(St.dbg.files[f]))}:${l}</a></td><td></td><td><input type="checkbox" class="fen" data-k="${k}" checked></td><td></td></tr>`;
     }
   }
   h += '<tr><th>DBG_POINT</th><th>Arquivo:linha</th><th class="n">Passagens</th><th>Ativo</th><th>Situação</th></tr>';
@@ -963,14 +994,18 @@ function renderPointsTable() {
   }
   $('tpoints').innerHTML = h;
 }
-const NOISE = /^(__cyg_profile_func_enter|pause_here|capture_backtrace|esp_backtrace_get_start|fbp_enabled)$/;
-/* pilha de uma tarefa parada na entrada de funcao: a propria funcao e depois quem chamou, nivel a nivel */
+const NOISE = /^(__cyg_profile_func_enter|__sanitizer_cov_trace_pc|pause_here|capture_backtrace|esp_backtrace_get_start|fbp_enabled)$/;
+/* "funcao arquivo:linha" de onde a tarefa parou */
+function stopWhere(s) {
+  const loc = siteLoc(s.fn), name = siteFn(s.fn);
+  return `<b>${esc(name)}</b>` + (loc ? ` <a href="#" class="loc" data-goto="${loc.f}:${loc.l}">${esc(baseName(St.dbg.files[loc.f]))}:${loc.l}</a>` : locHtml(St.dbg && St.dbg.siteIsRet ? s.fn - 1 : s.fn));
+}
+/* pilha de uma tarefa parada: onde parou e depois quem chamou, nivel a nivel */
 function stopFrames(s) {
-  const e = St.dbg && St.dbg.fe.get(s.fn);
-  const out = [e ? `<a href="#" data-goto="${e.f}:${e.l}"><b>${esc(e.name)}</b></a> <a href="#" class="loc" data-goto="${e.f}:${e.l}">${esc(baseName(St.dbg.files[e.f]))}:${e.l}</a>` : symHtml(s.fn)];
-  let prev = e ? e.name : fnOf(s.fn);
+  const out = [stopWhere(s)];
+  let prev = siteFn(s.fn);
   const bt = (s.bt || []).filter(a => !NOISE.test(fnOf(a - 1)));
-  for (const a of bt.length ? bt : [s.caller]) {
+  for (const a of bt.length ? bt : (s.caller ? [s.caller] : [])) {
     const n = fnOf(a - 1);
     if (n === prev) continue;   /* o 1o nivel da pilha e a propria funcao parada */
     out.push(symHtml(a, true));
@@ -989,9 +1024,8 @@ function renderStops() {
 
   let h = '';
   for (const s of St.stops) {
-    const e = St.dbg && St.dbg.fe.get(s.fn);
-    const where = e ? `<b>${esc(e.name)}</b> <a href="#" class="loc" data-goto="${e.f}:${e.l}">${esc(baseName(St.dbg.files[e.f]))}:${e.l}</a>` : symHtml(s.fn);
-    h += `<div class="alert">⏸ Tarefa <b>${esc(s.task)}</b> parada na entrada de ${where} <span class="mut">· chamada por</span> ${symHtml(s.caller, true)}
+    const caller = s.caller ? ` <span class="mut">· chamada por</span> ${symHtml(s.caller, true)}` : '';
+    h += `<div class="alert">⏸ Tarefa <b>${esc(s.task)}</b> parada em ${stopWhere(s)}${caller}
       <button class="b pri sgo" data-i="${s.i}">Continuar</button></div>`;
   }
   for (const p of St.points) if (p.paused) {
@@ -1005,8 +1039,8 @@ function renderStops() {
 }
 function goToStop(x) {
   if (x.s) {
-    const e = St.dbg && St.dbg.fe.get(x.s.fn);
-    if (e) openCode(e.f, e.l); else openCode();
+    const loc = siteLoc(x.s.fn) || (St.dbg && St.dbg.fe.get(x.s.fn));
+    if (loc) openCode(loc.f, loc.l); else openCode();
   } else {
     const fi = fileIdxOf(x.p.path);
     if (fi >= 0) openCode(fi, x.p.line); else openCode();
@@ -1047,7 +1081,7 @@ $('autostop').checked = LS.get('webdbg.autostop', true);
 $('autostop').onchange = e => LS.set('webdbg.autostop', e.target.checked);
 $('tpoints').onchange = async e => {
   if (e.target.classList.contains('pen')) { await rq('point', { p: +e.target.dataset.p, en: e.target.checked }).catch(err => alert(err.message)); pollPoints(); }
-  if (e.target.classList.contains('fen')) { toggleFbp(+e.target.dataset.a); renderPointsTable(); }
+  if (e.target.classList.contains('fen')) { toggleFbp(e.target.dataset.k); renderPointsTable(); }
 };
 $('tpoints').onclick = async e => { if (e.target.classList.contains('pgo')) { await rq('go', { p: +e.target.dataset.p }).catch(err => alert(err.message)); pollPoints(); } };
 /* qualquer "arquivo:linha" clicavel abre a aba Codigo nessa linha */
@@ -1066,25 +1100,29 @@ function renderFileList() {
     return;
   }
   const count = new Array(St.dbg.files.length).fill(0);
-  for (const a of St.fbp) { const e = St.dbg.fe.get(a); if (e) count[e.f]++; }
+  for (const k of St.fbp) count[+k.split(':')[0]]++;
   for (const p of St.points) if (p.en) { const fi = fileIdxOf(p.path); if (fi >= 0) count[fi]++; }
-  const order = St.dbg.files.map((f, i) => i).sort((x, y) => St.dbg.files[x].localeCompare(St.dbg.files[y]));
+  /* so os fontes (.c/.cpp); os .h continuam abrindo por link (pilha, pontos), mas nao poluem a lista */
+  const order = St.dbg.files.map((f, i) => i).filter(i => isSource(St.dbg.files[i]) || i === St.code.f)
+    .sort((x, y) => St.dbg.files[x].localeCompare(St.dbg.files[y]));
+  if (!order.length) { $('cfiles').innerHTML = '<div class="empty">O firmware não trouxe arquivos .c/.cpp.</div>'; return; }
   $('cfiles').innerHTML = order.map(i => `<div data-f="${i}" class="${i === St.code.f ? 'act' : ''}" title="${esc(St.dbg.files[i])}">${count[i] ? `<span class="cnt">${count[i]}</span>` : ''}${esc(St.dbg.files[i])}</div>`).join('');
 }
 $('cfiles').onclick = e => { const d = e.target.closest('[data-f]'); if (d) openCode(+d.dataset.f); };
 function openCode(f, line) {
   if (St.tab !== 'code') { $('tabs').querySelector('[data-t="code"]').click(); }
   if (!St.dbg) { renderFileList(); return; }
-  if (f === undefined || f < 0) {   /* primeiro arquivo com funcoes que aceitam ponto de parada */
+  if (f === undefined || f < 0) {   /* o fonte com mais linhas que aceitam ponto de parada */
     let best = -1, n = -1;
     const c = new Array(St.dbg.files.length).fill(0);
-    for (const e of St.dbg.fe.values()) if (e.inst) c[e.f]++;
-    c.forEach((v, i) => { if (v > n) { n = v; best = i; } });
+    for (const k of St.dbg.lineSites.keys()) c[+k.split(':')[0]]++;
+    c.forEach((v, i) => { if (isSource(St.dbg.files[i]) && v > n) { n = v; best = i; } });
     f = best;
   }
+  if (f < 0) { renderFileList(); return; }
   if (f !== St.code.f) renderCode(f);
   renderFileList();
-  const note = !St.info || St.info.fbp ? '' : '<span class="warn">Este firmware não tem os ganchos de função: os ○ não vão parar. Acrescente no platformio.ini: <span class="mono">build_src_flags = -finstrument-functions -finstrument-functions-exclude-file-list=.platformio</span></span>';
+  const note = !St.info || St.info.fbp ? '' : '<span class="warn">Este firmware não tem os ganchos dos pontos de parada: os ○ não vão parar. Confira se o ambiente tem <span class="mono">lib_deps = webdbg</span> e compile de novo (limpo).</span>';
   $('cnote').innerHTML = note;
   if (line) {
     const el = St.code.rows[line - 1];
@@ -1126,31 +1164,41 @@ function updateCodeMarks() {
   const rows = St.code.rows;
   for (const el of St.code.marked) {
     el.classList.remove('bp', 'here'); el.removeAttribute('data-here'); el.removeAttribute('title');
-    const g = el.firstChild; g.className = 'g'; g.textContent = ''; g.removeAttribute('title'); delete g.dataset.a; delete g.dataset.p;
+    const g = el.firstChild; g.className = 'g'; g.textContent = ''; g.removeAttribute('title'); delete g.dataset.k; delete g.dataset.n; delete g.dataset.p;
     const ht = el.querySelector('.ht'); if (ht) ht.remove();
   }
   const marked = [];
+  /* funcoes sem gancho (arquivo fora do projeto, ou compilado sem a biblioteca): so um "·" no nome */
   for (const e of St.dbg.fe.values()) {
     if (e.f !== f || !rows[e.l - 1]) continue;
-    const el = rows[e.l - 1], g = el.firstChild, on = St.fbp.has(e.a);
-    g.className = 'g' + (e.inst ? ' can' : '');
-    g.textContent = on ? '●' : e.inst ? '○' : '·';
-    g.dataset.a = e.a;
-    g.title = e.inst ? `${e.name}: clique para ${on ? 'tirar' : 'pôr'} o ponto de parada` : `${e.name}: sem gancho (este arquivo não é compilado com -finstrument-functions)`;
+    const el = rows[e.l - 1], g = el.firstChild;
+    g.textContent = '·'; g.dataset.n = 1;
+    g.title = `${e.name}: sem gancho (arquivo compilado sem a biblioteca)`;
+    marked.push(el);
+  }
+  /* cada linha onde comeca um bloco de codigo aceita ponto de parada */
+  const pre = f + ':';
+  for (const k of St.dbg.lineSites.keys()) {
+    if (!k.startsWith(pre)) continue;
+    const el = rows[+k.slice(pre.length) - 1]; if (!el) continue;
+    const g = el.firstChild, on = St.fbp.has(k);
+    delete g.dataset.n;
+    g.className = 'g can'; g.textContent = on ? '●' : '○'; g.dataset.k = k;
+    g.title = `clique para ${on ? 'tirar' : 'pôr'} o ponto de parada (${St.dbg.lineSites.get(k).map(siteFn).filter((v, i, a) => a.indexOf(v) === i).join(', ')})`;
     if (on) el.classList.add('bp');
     marked.push(el);
   }
   for (const p of St.points) {
     if (fileIdxOf(p.path) !== f || !rows[p.line - 1]) continue;
     const el = rows[p.line - 1], g = el.firstChild;
-    delete g.dataset.a;
+    delete g.dataset.k; delete g.dataset.n;
     g.className = 'g can'; g.textContent = p.en ? '◆' : '◇'; g.dataset.p = p.p; g.dataset.en = p.en ? 1 : 0;
     g.title = `DBG_POINT "${p.name}": clique para ${p.en ? 'desativar' : 'ativar'}`;
     if (p.en) el.classList.add('bp');
     marked.push(el);
   }
   const here = (l, txt) => { const el = rows[l - 1]; if (el) { el.classList.add('here'); el.dataset.here = txt; marked.push(el); } };
-  for (const s of St.stops) { const e = St.dbg.fe.get(s.fn); if (e && e.f === f) here(e.l, '⏸ ' + s.task); }
+  for (const s of St.stops) { const loc = siteLoc(s.fn) || St.dbg.fe.get(s.fn); if (loc && loc.f === f) here(loc.l, '⏸ ' + s.task); }
   for (const p of St.points) if (p.paused && fileIdxOf(p.path) === f) here(p.line, '⏸ ' + p.paused);
   const { heat, total } = lineHeat(f);
   let mx = 0;
@@ -1168,10 +1216,10 @@ function updateCodeMarks() {
 $('cview').onclick = async e => {
   const ln = e.target.closest('.ln'); if (!ln) return;
   const g = ln.firstChild;
-  if (g.dataset.a && g.classList.contains('can')) return toggleFbp(+g.dataset.a);
-  if (g.dataset.a) { $('cnote').innerHTML = '<span class="warn">Essa função não tem o gancho (o arquivo não é compilado com -finstrument-functions).</span>'; return; }
   if (g.dataset.p) { await rq('point', { p: +g.dataset.p, en: g.dataset.en !== '1' }).catch(err => alert(err.message)); return pollPoints(); }
-  if (e.target === g || e.target.classList.contains('no')) $('cnote').innerHTML = '<span class="mut">Nesta linha não dá: o ponto de parada fica na primeira linha de uma função (○) ou num DBG_POINT (◇). Para parar no meio de uma função, ponha um DBG_POINT("nome") ali.</span>';
+  if (g.dataset.k) return toggleFbp(g.dataset.k);
+  if (g.dataset.n) { $('cnote').innerHTML = '<span class="warn">Essa função não tem os ganchos (o arquivo é compilado sem a biblioteca).</span>'; return; }
+  if (e.target === g || e.target.classList.contains('no')) $('cnote').innerHTML = '<span class="mut">Nesta linha não dá: o compilador não gerou um bloco que comece nela (declaração, comentário, continuação de uma expressão, ou linha que ele juntou com outra). Ponha na linha marcada com ○ mais próxima, ou um DBG_POINT("nome") ali.</span>';
 };
 
 /* ---------------------------------------------------------------- caixa-preta e core dump */
@@ -1228,6 +1276,17 @@ $('cdrefresh').onclick = loadCrash;
 $('cderase').onclick = async () => { if (confirm('Apagar o core dump da flash?')) { await rq('coredump_erase').catch(e => alert(e.message)); loadCrash(); } };
 $('cddown').href = (host === location.host ? '' : 'http://' + host) + '/coredump.bin';
 $('brst').onclick = () => { if (confirm('Reiniciar o ESP32?')) rq('restart').catch(() => {}); };
+/* modo noturno: sem escolha salva segue o sistema; o botao alterna e guarda neste navegador */
+const darkNow = () => document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+function applyTheme(t) {
+  if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+  const dark = darkNow();
+  $('btheme').textContent = dark ? '☀️' : '🌙';
+  $('btheme').title = dark ? 'Mudar para o modo claro' : 'Mudar para o modo noturno';
+}
+applyTheme(LS.get('webdbg.theme', ''));
+$('btheme').onclick = () => { const t = darkNow() ? 'light' : 'dark'; LS.set('webdbg.theme', t); applyTheme(t); };
 
 /* ---------------------------------------------------------------- memoria */
 function resolveAddr(txt) {

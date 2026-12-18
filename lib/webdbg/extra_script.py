@@ -9,7 +9,8 @@
 #   - embute a pagina (web/index.html -> src/webdbg_index_html.c);
 #   - compila a biblioteca com WEBDBG_AUTO=1 e faz o linker embrulhar initArduino() (o depurador sobe
 #     sozinho, sem nada no codigo do projeto) e WebServer::begin() (portal cativo no servidor do projeto);
-#   - compila os fontes do projeto com -finstrument-functions (pontos de parada clicando na funcao);
+#   - compila os fontes do projeto e as bibliotecas de dentro dele com -fsanitize-coverage=trace-pc
+#     (pontos de parada clicando na linha);
 #   - acrescenta ao firmware.bin os nomes, os fontes e o mapa endereco -> linha (tools/webdbg_symbols.py).
 import os
 import sys
@@ -53,10 +54,33 @@ if enabled():
 
     try:
         Import("projenv")  # noqa: F821
-        projenv.Append(CCFLAGS=["-finstrument-functions",  # noqa: F821
-                                "-finstrument-functions-exclude-file-list=.platformio"])
+        projenv.Append(CCFLAGS=["-fsanitize-coverage=trace-pc"])  # noqa: F821
     except Exception:
         print("webdbg: aviso: nao consegui ligar os pontos de parada nos fontes do projeto")
+
+    # As bibliotecas do proprio projeto (pastas dentro dele, como lib/) tambem ganham os ganchos. Cada
+    # biblioteca compila com o ambiente dela, e algumas sao criadas depois desta: o sinal entra na hora
+    # de compilar cada uma. Ficam de fora esta biblioteca (o gancho nao pode chamar a si mesmo), as
+    # baixadas (.pio/libdeps) e as do framework.
+    proj = os.path.normcase(os.path.abspath(env.subst("$PROJECT_DIR")))  # noqa: F821
+    this = os.path.normcase(os.path.abspath(LIB_DIR))
+
+    def own_lib(lb):
+        p = os.path.normcase(os.path.abspath(lb.path))
+        return p.startswith(proj + os.sep) and os.sep + ".pio" + os.sep not in p and p != this
+
+    base = next((c for c in type(pio_lib_builder).__mro__ if c.__name__ == "LibBuilderBase"), None)  # noqa: F821
+    if base is not None and not getattr(base, "_webdbg", False):
+        orig_build = base.build
+
+        def build(self):
+            if not self.is_built and own_lib(self):
+                self.env.Append(CCFLAGS=["-fsanitize-coverage=trace-pc"])
+            return orig_build(self)
+        base.build = build
+        base._webdbg = True
+    elif base is None:
+        print("webdbg: aviso: as bibliotecas de lib/ ficam sem pontos de parada")
 
     sys.dont_write_bytecode = True   # nao deixa __pycache__ dentro da biblioteca
     sys.path.insert(0, os.path.join(LIB_DIR, "tools"))

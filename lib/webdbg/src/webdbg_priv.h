@@ -73,7 +73,7 @@ webdbg_point_t *webdbg_points_first(void);
 webdbg_point_t *webdbg_point_find(uint32_t id);
 
 /* ---- webdbg_breaks.c: pontos de parada na entrada de funcoes (-finstrument-functions) ----------- */
-#define WEBDBG_MAX_FBP   16   /* funcoes com ponto ativo ao mesmo tempo */
+#define WEBDBG_MAX_FBP   32   /* enderecos com ponto ativo ao mesmo tempo (uma linha pode ter mais de um bloco) */
 #define WEBDBG_MAX_STOPS 8    /* tarefas paradas ao mesmo tempo */
 #define WEBDBG_STOP_BT   16   /* niveis da pilha de chamadas guardados (so Xtensa) */
 

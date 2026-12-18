@@ -1,13 +1,14 @@
 /*
- * webdbg_breaks.c: pontos de parada na entrada de funcoes, ligados pela pagina (aba Codigo).
+ * webdbg_breaks.c: pontos de parada ligados pela pagina (aba Codigo).
  *
- * Os arquivos do projeto sao compilados com -finstrument-functions (build_src_flags no platformio.ini):
- * o compilador chama __cyg_profile_func_enter no inicio de cada funcao. Se a funcao estiver na lista
- * de pontos ativos, a tarefa que entrou nela fica parada (dormindo) ate a pagina mandar continuar;
- * as outras tarefas seguem rodando. Nada disto vale para interrupcoes.
+ * Os fontes do projeto sao compilados com -fsanitize-coverage=trace-pc (o extra_script.py liga): o
+ * compilador chama __sanitizer_cov_trace_pc no inicio de cada bloco de codigo. Se o endereco do bloco
+ * estiver na lista de pontos ativos, a tarefa que chegou nele fica parada (dormindo) ate a pagina
+ * mandar continuar; as outras tarefas seguem rodando. Nada disto vale para interrupcoes.
+ * (__cyg_profile_func_enter atende quem compilar com -finstrument-functions: ponto na entrada da funcao.)
  *
- * Estas funcoes rodam a cada chamada de funcao do projeto: o caminho comum (nenhum ponto ativo) so
- * le uma variavel. Ficam na IRAM porque funcoes IRAM_ATTR do projeto tambem sao instrumentadas.
+ * Estas funcoes rodam a cada bloco executado do projeto: o caminho comum (nenhum ponto ativo) so le
+ * uma variavel. Ficam na IRAM porque funcoes IRAM_ATTR do projeto tambem sao instrumentadas.
  */
 #include <string.h>
 #include "esp_attr.h"
@@ -101,6 +102,23 @@ IRAM_ATTR NOINSTR void __cyg_profile_func_exit(void *this_fn, void *call_site)
 {
     (void)this_fn;
     (void)call_site;
+}
+
+/* -fsanitize-coverage=trace-pc: o compilador chama isto no inicio de cada bloco de codigo (cada if,
+ * else, volta de laco, case, entrada de funcao...). O endereco de retorno identifica o bloco; a pagina
+ * sabe a linha de cada um (tools/webdbg_symbols.py), e um ponto ligado numa linha poe na lista os
+ * enderecos dos blocos que comecam nela. A tarefa para ANTES de executar a linha. */
+IRAM_ATTR NOINSTR void __sanitizer_cov_trace_pc(void)
+{
+    s_fbp_seen = true;
+    if (s_fbp_count == 0) {
+        return;   /* caminho comum: nenhum ponto ativo */
+    }
+    uint32_t site = (uint32_t)__builtin_return_address(0);
+    if (fbp_enabled(site)) {
+        /* quem chamou a funcao do bloco nao e conhecido aqui: a pilha (Xtensa) mostra */
+        pause_here(site, 0);
+    }
 }
 
 /* ---- usado pelo servidor ---------------------------------------------------------------------- */
