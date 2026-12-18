@@ -314,7 +314,7 @@ def line_programs(elf, comp_dir, cus=None):
             else:           # opcode padrao desconhecido: pula os argumentos
                 for _ in range(std_lens[op - 1] if op - 1 < len(std_lens) else 0):
                     _, q = uleb(d, q)
-        yield files, rows, instrumented
+        yield files, rows, instrumented, unit_off
         p = unit_end
 
 
@@ -380,7 +380,9 @@ def build_doc(elf_bytes, project_dir):
 
     files, findex, all_rows = [], {}, []
     first_at = {}   # endereco -> (arquivo, linha, instrumentada) da 1a linha nesse endereco
-    for unit_files, rows, instrumented in line_programs(elf, project_dir, cu_info(elf)):
+    stmt_files = {}   # tabela de linhas -> arquivos (o call_file dos trechos inline aponta para ela)
+    for unit_files, rows, instrumented, unit_off in line_programs(elf, project_dir, cu_info(elf)):
+        stmt_files[unit_off] = unit_files
         local = []
         for f in unit_files:
             if in_project(f):
@@ -420,6 +422,29 @@ def build_doc(elf_bytes, project_dir):
 
     # Pontos de parada por linha: cada chamada ao gancho de bloco (-fsanitize-coverage=trace-pc) nas
     # funcoes do projeto, com a linha a que o compilador a atribuiu (a do inicio do bloco).
+    # Tipos, globais e locais com onde ficam (webdbg_dwarf.py): valores com o tipo certo na pagina. Traz
+    # tambem os trechos inline (de onde foram chamados), usados logo abaixo.
+    try:
+        extra = webdbg_dwarf.collect(elf, in_project, lambda p: findex.get(os.path.normpath(p), -1), stmt_files)
+    except Exception as e:   # DWARF inesperado: a pagina segue sem tipos e sem locais
+        print("webdbg: aviso: nao li os tipos do DWARF (%s)" % e)
+        extra = {"ty": [], "gv": [], "lv": [], "inl": []}
+    inl = extra.pop("inl", [])
+
+    def is_source(fi):
+        return fi >= 0 and os.path.splitext(files[fi])[1].lower() in (".c", ".cc", ".cpp", ".cxx", ".ino")
+
+    def from_header(site, f, ln):
+        """Bloco de uma funcao inline de um .h colada num .c/.cpp: vale a linha do .c/.cpp que a chamou
+        (o trecho inline mais interno chamado de um arquivo-fonte)."""
+        if is_source(f):
+            return f, ln
+        best = None
+        for lo, hi, cf, cl, depth in inl:
+            if lo <= site - 1 < hi and is_source(cf) and (best is None or depth > best[2]):
+                best = (cf, cl, depth)
+        return (best[0], best[1]) if best else (f, ln)
+
     bp = []
     hook = next((a for n, a, _s in funcs if n == "__sanitizer_cov_trace_pc"), None)
     if hook is not None:
@@ -436,16 +461,11 @@ def build_doc(elf_bytes, project_dir):
                 while k >= 0 and all_rows[k][0] >= addr and all_rows[k][1] < 0:
                     k -= 1
                 if k >= 0 and all_rows[k][0] >= addr and all_rows[k][1] >= 0:
-                    bp += (site, all_rows[k][1], all_rows[k][2])
+                    f, ln = all_rows[k][1], all_rows[k][2]
                 else:
-                    bp += (site, first_at[addr][0], first_at[addr][1])
-
-    # Tipos, globais e locais com onde ficam (webdbg_dwarf.py): valores com o tipo certo na pagina.
-    try:
-        extra = webdbg_dwarf.collect(elf, in_project, lambda p: findex.get(os.path.normpath(p), -1))
-    except Exception as e:   # DWARF inesperado: a pagina segue sem tipos e sem locais
-        print("webdbg: aviso: nao li os tipos do DWARF (%s)" % e)
-        extra = {"ty": [], "gv": [], "lv": []}
+                    f, ln = first_at[addr][0], first_at[addr][1]
+                f, ln = from_header(site, f, ln)
+                bp += (site, f, ln)
 
     rel = [os.path.relpath(f, project_dir).replace("\\", "/") for f in files]
     arch = {94: "xtensa", 243: "riscv"}.get(elf.machine, "m%d" % elf.machine)

@@ -17,6 +17,7 @@ A_LOCATION, A_NAME, A_BYTE_SIZE, A_LOW_PC, A_HIGH_PC, A_CONST_VALUE = 0x02, 0x03
 A_UPPER, A_ABSTRACT, A_COUNT, A_MEMBER_LOC, A_DECL, A_ENCODING = 0x2F, 0x31, 0x37, 0x38, 0x3C, 0x3E
 A_FRAME_BASE, A_SPEC, A_TYPE, A_RANGES, A_BIT_SIZE, A_BIT_OFFSET, A_DATA_BIT_OFFSET = 0x40, 0x47, 0x49, 0x55, 0x0D, 0x0C, 0x6B
 A_COMP_DIR = 0x1B
+A_STMT_LIST, A_CALL_FILE, A_CALL_LINE = 0x10, 0x58, 0x59
 
 
 def _uleb(b, p):
@@ -393,15 +394,16 @@ class Dwarf:
         return out
 
 
-def collect(elf, in_project, file_index):
+def collect(elf, in_project, file_index, stmt_files=None):
     """Tipos, globais e locais das unidades do projeto. in_project(caminho) decide; file_index(caminho)
-    da o indice do arquivo na lista "files" (ou -1)."""
+    da o indice do arquivo na lista "files" (ou -1); stmt_files: tabela de linhas -> arquivos, para achar
+    de onde cada trecho inline foi chamado ("inl": [inicio, fim, arquivo, linha, profundidade])."""
     import os
     dw = Dwarf(elf)
     types, type_of = [], {}
-    gv, lv = [], []
+    gv, lv, inl = [], [], []
     if not dw.info:
-        return {"ty": types, "gv": gv, "lv": lv}
+        return {"ty": types, "gv": gv, "lv": lv, "inl": []}
     cfa = dw.cfa_table()
 
     def tidx(die):
@@ -501,6 +503,19 @@ def collect(elf, in_project, file_index):
             continue
         base = dw.val(cu, A_LOW_PC, 0) or 0
         fidx = file_index(path)
+        cu_files = (stmt_files or {}).get(dw.val(cu, A_STMT_LIST), [])
+
+        def inlines(node, depth):
+            for k in node.kids:
+                if k.tag == T_INLINED:
+                    cf, cl = dw.val(k, A_CALL_FILE), dw.val(k, A_CALL_LINE)
+                    if isinstance(cf, int) and 0 < cf <= len(cu_files) and cl:
+                        fi = file_index(cu_files[cf - 1])
+                        for lo, hi in scope_of(k, base) or []:
+                            inl.append([lo, hi, fi, cl, depth])
+                    inlines(k, depth + 1)
+                elif k.kids:
+                    inlines(k, depth)
         for die in cu.kids:
             if die.tag == T_VAR:
                 loc = dw.val(die, A_LOCATION)
@@ -532,5 +547,6 @@ def collect(elf, in_project, file_index):
                         elif k.tag == T_BLOCK:
                             walk(k, scope_of(k, base) or scope)
                 walk(die, None)
+                inlines(die, 1)
                 lv.append([r[0], r[1], fbx, cfa.get(r[0], []), vars_])
-    return {"ty": types, "gv": gv, "lv": lv}
+    return {"ty": types, "gv": gv, "lv": lv, "inl": inl}
