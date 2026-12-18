@@ -2,3 +2,4 @@
 .vscode/
 # gerado por scripts/embed_web.py
 lib/webdbg/src/webdbg_index_html.c
+__pycache__/
