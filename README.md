@@ -34,7 +34,8 @@ bytes, então o firmware e os endereços não mudam. Num firmware compilado sem 
 | **Tarefas** | Cada tarefa do FreeRTOS: estado, núcleo, prioridade, CPU %, sobra de pilha, onde está agora, função em que passa mais tempo e o último `DBG_TRACE()` |
 | **Onde está** | Por núcleo: o que está rodando agora, % por tarefa e as funções que mais aparecem. Avisa "parece preso" quando uma função ocupa 90%+ do núcleo por 2 s |
 | **Variáveis** | Procura variáveis globais e `static` pelo nome, mostra o valor ao vivo (com gráfico) e permite alterar. Tipos: inteiros, float, bool, texto, hex, vetores (`índice=valor` para alterar um item) |
-| **Pontos de parada** | Os `DBG_POINT("nome")` do código. Ativado, o ponto pausa a tarefa que passar por ele até clicar em Continuar; o resto segue rodando |
+| **Código** | Os arquivos do projeto, com realce. Clicar no ○ da primeira linha de uma função liga um ponto de parada: a tarefa que entrar nela fica parada até clicar em Continuar (o resto segue rodando), e o topo da página mostra quem parou, quem chamou e a pilha. Os ◇ são os `DBG_POINT`. Uma faixa azul mostra em que linhas o processador passa mais tempo |
+| **Pontos de parada** | Lista dos pontos de função ativos e dos `DBG_POINT("nome")`, com passagens e situação |
 | **Caixa-preta e core dump** | As últimas amostras de cada núcleo antes do último reset (sobrevivem ao reset na memória RTC), e o core dump da flash com a pilha de chamadas. Dá para baixar o core dump |
 | **Memória** | Leitura de qualquer endereço de RAM ou flash de dados, por endereço ou nome de variável |
 
@@ -57,6 +58,8 @@ A demo (`src/demo.c`) tem três tarefas mexendo em variáveis (`g_contador`, `g_
    extra_scripts =
        pre:scripts/embed_web.py
        post:scripts/webdbg_symbols.py
+   ; pontos de parada clicando na funcao (aba Codigo): so os fontes do projeto ganham o gancho
+   build_src_flags = -finstrument-functions -finstrument-functions-exclude-file-list=.platformio
    ```
 2. No `setup()`: `webdbg_start();`
 3. Onde quiser acompanhar:
@@ -99,6 +102,12 @@ Para regenerar a página embutida sem o pre-script: `python scripts/embed_web.py
 - O `.elf` é lido no próprio navegador: a tabela de símbolos vira a lista de funções e variáveis.
 
 ## Limitações conhecidas
+
+- **Pontos de parada:** só na entrada de funções dos arquivos compilados com
+  `-finstrument-functions` (os do `src`; bibliotecas em `lib/` ficam sem o gancho e aparecem com
+  "·") e nos `DBG_POINT`. Sem JTAG não dá para parar no meio de uma linha qualquer, andar passo a
+  passo nem ver variáveis locais. Não ponha ponto numa função chamada com interrupções desligadas
+  ou dentro de seção crítica. O gancho custa algumas instruções a cada chamada de função do projeto.
 
 - **Não testado na placa ainda.** A leitura do PC no tick se baseia em como o FreeRTOS do ESP-IDF
   salva o contexto (conferido nos fontes do port), mas precisa de validação em bancada,

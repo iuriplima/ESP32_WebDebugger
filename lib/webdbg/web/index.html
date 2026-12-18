@@ -46,7 +46,31 @@ pre{margin:0;white-space:pre;overflow-x:auto}
 canvas.spark{vertical-align:middle}
 .empty{color:var(--mut);padding:10px 0}
 .small{font-size:12.5px}
-@media (max-width:640px){main{padding:10px}.grid{grid-template-columns:1fr}.hide-sm{display:none}}
+/* aba Codigo */
+.codegrid{display:grid;grid-template-columns:240px 1fr;gap:14px;align-items:start}
+.flist{max-height:75vh;overflow:auto;padding:6px}
+.flist div{padding:3px 8px;border-radius:6px;cursor:pointer;font-family:var(--mono);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.flist div:hover{background:var(--accbg)}
+.flist div.act{background:var(--accbg);color:var(--acc);font-weight:600}
+.flist .cnt{float:right;color:var(--bad);font-weight:600}
+.code{font-family:var(--mono);font-size:12.5px;line-height:1.55;max-height:75vh;overflow:auto;border-top:1px solid var(--line)}
+.ln{display:flex;white-space:pre;position:relative}
+.ln .g{width:22px;flex:none;text-align:center;cursor:default;color:var(--mut);user-select:none}
+.ln .g.can{cursor:pointer}
+.ln .g.can:hover{color:var(--bad)}
+.ln .no{width:46px;flex:none;text-align:right;padding-right:10px;color:var(--mut);user-select:none}
+.ln .tx{flex:1;padding-right:12px}
+.ln .ht{position:absolute;left:68px;top:2px;bottom:2px;background:var(--bar);opacity:.35;border-radius:2px;pointer-events:none}
+.ln.bp .g{color:var(--bad)}
+.ln.here{background:#fde68a55}
+.ln.here::after{content:attr(data-here);padding-right:12px;color:var(--warn);font-weight:600}
+.ln.flash{animation:fl 1.2s}
+@keyframes fl{from{background:var(--accbg)}to{background:transparent}}
+.tk-c{color:#6a9955}.tk-s{color:#c2410c}.tk-k{color:#7c3aed}.tk-p{color:#0e7490}.tk-n{color:#0369a1}
+@media (prefers-color-scheme:dark){.tk-c{color:#7fb36b}.tk-s{color:#f0a070}.tk-k{color:#c4a0ff}.tk-p{color:#5fc8d8}.tk-n{color:#7cc4f5}}
+#stops .alert{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
+.loc{color:var(--mut);font-size:12px;margin-left:4px}
+@media (max-width:640px){main{padding:10px}.grid{grid-template-columns:1fr}.hide-sm{display:none}.codegrid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -64,12 +88,28 @@ canvas.spark{vertical-align:middle}
     <button data-t="tasks" class="act">Tarefas</button>
     <button data-t="where">Onde está</button>
     <button data-t="vars">Variáveis</button>
+    <button data-t="code">Código</button>
     <button data-t="points">Pontos de parada</button>
     <button data-t="crash">Caixa-preta e core dump</button>
     <button data-t="mem">Memória</button>
   </nav>
 </header>
 <main>
+<div id="stops"></div>
+
+<section id="s-code">
+  <div class="codegrid">
+    <div class="card flist" id="cfiles"><div class="empty">Os arquivos aparecem quando o firmware traz o código (scripts/webdbg_symbols.py).</div></div>
+    <div class="card" style="padding:0">
+      <div class="row" style="padding:10px 14px 6px;margin:0">
+        <b id="cname" class="mono"></b>
+        <span class="mut small">○ clique para parar quando alguma tarefa entrar na função · ◇ DBG_POINT · faixa azul = onde o processador passa mais tempo (3 s)</span>
+      </div>
+      <div id="cnote" class="small" style="padding:0 14px 8px"></div>
+      <div id="cview" class="code"></div>
+    </div>
+  </div>
+</section>
 
 <section id="s-tasks" class="act">
   <div class="card">
@@ -366,7 +406,64 @@ const Core = (() => {
     return { off: idx * sz, bytes: b };
   }
 
-  return { sha256hex, parseElf, demangle, makeSymbolizer, hexToBytes, bytesToHex, u32le, decodeSamples, TYPES, autoType, decodeValue, encodeValue };
+  /* endereco -> {f: indice do arquivo, l: linha}. rows = [end, arquivo, linha, ...] ordenado por end;
+   * arquivo -1 = codigo de fora do projeto, -2 = fim de sequencia (endereco sem linha). */
+  function makeLineMap(rows) {
+    const n = Math.floor(rows.length / 3);
+    const A = new Float64Array(n), F = new Int32Array(n), L = new Int32Array(n);
+    for (let i = 0; i < n; i++) { A[i] = rows[3 * i]; F[i] = rows[3 * i + 1]; L[i] = rows[3 * i + 2]; }
+    return addr => {
+      let lo = 0, hi = n - 1, k = -1;
+      while (lo <= hi) { const m = (lo + hi) >> 1; if (A[m] <= addr) { k = m; lo = m + 1; } else hi = m - 1; }
+      return k < 0 || F[k] < 0 ? null : { f: F[k], l: L[k] };
+    };
+  }
+
+  /* O DWARF aponta a 1a linha da funcao para o "{"; sobe ate a linha com o nome (no maximo 8 linhas). */
+  function declLine(lines, line, name) {
+    const base = String(name || '').split('::').pop().replace(/[^\w]/g, '');
+    if (!base) return line;
+    const re = new RegExp('\\b' + base + '\\s*\\(');
+    for (let l = line; l >= 1 && l > line - 8; l--) if (re.test(lines[l - 1] || '')) return l;
+    return line;
+  }
+
+  /* Realce simples de C/C++, linha a linha (inC = dentro de um comentario de bloco). */
+  const KW = new Set(('auto bool break case char const constexpr continue default do double else enum extern false ' +
+    'float for goto if inline int long nullptr register return short signed sizeof static struct switch true typedef ' +
+    'union unsigned void volatile while class public private protected virtual template typename namespace using ' +
+    'new delete this uint8_t uint16_t uint32_t uint64_t int8_t int16_t int32_t int64_t size_t').split(' '));
+  function hlLine(t, inC) {
+    const e = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+    let out = '', i = 0;
+    if (inC) {
+      const j = t.indexOf('*/');
+      if (j < 0) return { html: `<span class="tk-c">${e(t)}</span>`, inC: true };
+      out += `<span class="tk-c">${e(t.slice(0, j + 2))}</span>`;
+      i = j + 2;
+    } else if (/^\s*#/.test(t)) {
+      const j = t.indexOf('//');
+      return j < 0 ? { html: `<span class="tk-p">${e(t)}</span>`, inC: false }
+        : { html: `<span class="tk-p">${e(t.slice(0, j))}</span><span class="tk-c">${e(t.slice(j))}</span>`, inC: false };
+    }
+    while (i < t.length) {
+      const r = t.slice(i);
+      let m;
+      if (r.startsWith('//')) { out += `<span class="tk-c">${e(r)}</span>`; break; }
+      if (r.startsWith('/*')) {
+        const j = r.indexOf('*/', 2);
+        if (j < 0) return { html: out + `<span class="tk-c">${e(r)}</span>`, inC: true };
+        out += `<span class="tk-c">${e(r.slice(0, j + 2))}</span>`; i += j + 2; continue;
+      }
+      if ((m = /^"(?:[^"\\]|\\.)*"?/.exec(r)) || (m = /^'(?:[^'\\]|\\.)*'?/.exec(r))) { out += `<span class="tk-s">${e(m[0])}</span>`; i += m[0].length; continue; }
+      if ((m = /^[A-Za-z_]\w*/.exec(r))) { out += KW.has(m[0]) ? `<span class="tk-k">${m[0]}</span>` : m[0]; i += m[0].length; continue; }
+      if ((m = /^(?:0x[\da-fA-F]+|\d+(?:\.\d+)?)[uUlLfF]*/.exec(r))) { out += `<span class="tk-n">${m[0]}</span>`; i += m[0].length; continue; }
+      out += e(t[i]); i++;
+    }
+    return { html: out, inC: false };
+  }
+
+  return { makeLineMap, declLine, hlLine, sha256hex, parseElf, demangle, makeSymbolizer, hexToBytes, bytesToHex, u32le, decodeSamples, TYPES, autoType, decodeValue, encodeValue };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 /* ==CORE-FIM== */
@@ -422,7 +519,8 @@ const St = {
   info: null, sym: null, elf: null, elfSha: null,
   taskName: new Map(), tasksPrev: null, cpu: new Map(),
   seq: [0, 0], samples: [[], []], lost: 0,
-  tab: 'tasks'
+  tab: 'tasks',
+  dbg: null, fbp: new Set(), points: [], stops: [], code: { f: -1, rows: [], marked: [] }
 };
 const MAXS = 10000;   /* amostras guardadas por nucleo (10 s a 1 kHz) */
 
@@ -431,10 +529,57 @@ function symTxt(addr) {
   const s = St.sym && St.sym(addr);
   return s ? s.name + (s.off ? '+' + s.off : '') : hex8(addr);
 }
-function symHtml(addr) {
+/* isRet: endereco de retorno (aponta para depois da chamada): usa addr-1 para cair na linha da chamada */
+function symHtml(addr, isRet) {
   if (!addr) return '<span class="mut">—</span>';
-  const s = St.sym && St.sym(addr);
-  return s ? `<span title="${hex8(addr)}">${esc(s.name)}${s.off ? '<span class="mut">+' + s.off + '</span>' : ''}</span>` : `<span class="mono">${hex8(addr)}</span>`;
+  const a = isRet ? addr - 1 : addr;
+  const s = St.sym && St.sym(a);
+  const name = s ? `<span title="${hex8(addr)}">${esc(s.name)}${s.off && !St.dbg ? '<span class="mut">+' + s.off + '</span>' : ''}</span>` : `<span class="mono">${hex8(addr)}</span>`;
+  return name + locHtml(a);
+}
+const baseName = p => String(p).split(/[\\/]/).pop();
+/* " link.cpp:120", clicavel: abre a linha na aba Codigo */
+function locHtml(addr) {
+  const r = St.dbg && St.dbg.lineOf(addr);
+  return r ? ` <a href="#" class="loc" data-goto="${r.f}:${r.l}">${esc(baseName(St.dbg.files[r.f]))}:${r.l}</a>` : '';
+}
+/* Dados de depuracao embutidos no firmware: fontes, linhas e entradas de funcao */
+function buildDbg(d) {
+  if (!d.files || !d.rows || !d.fe) return null;
+  const lines = d.src.map(t => t.split(/\r?\n/));
+  const nameOf = new Map(d.f.map(([n, a]) => [a, Core.demangle(n)]));
+  const fe = new Map(), byName = new Map();
+  for (let i = 0; i + 3 < d.fe.length; i += 4) {
+    const [a, f, l, inst] = d.fe.slice(i, i + 4);
+    const name = nameOf.get(a) || hex8(a);
+    const e = { a, f, l: Core.declLine(lines[f], l, name), inst: !!inst, name };
+    fe.set(a, e);
+    if (e.inst && !byName.has(name)) byName.set(name, a);
+  }
+  return { files: d.files, lines, lineOf: Core.makeLineMap(d.rows), fe, byName };
+}
+/* indice do arquivo de um __FILE__ (caminho absoluto ou relativo) */
+function fileIdxOf(path) {
+  if (!St.dbg || !path) return -1;
+  const p = String(path).replace(/\\/g, '/');
+  let i = St.dbg.files.findIndex(f => p === f || p.endsWith('/' + f));
+  if (i < 0) i = St.dbg.files.findIndex(f => baseName(f) === baseName(p));
+  return i;
+}
+
+/* Pontos de parada de funcao: guardados por NOME (o endereco muda a cada build) */
+const fbpKey = () => 'webdbg.fbp.' + (St.info ? St.info.app : 'x');
+function loadFbp() {
+  St.fbp = new Set();
+  if (!St.dbg) return;
+  for (const n of LS.get(fbpKey(), [])) { const a = St.dbg.byName.get(n); if (a !== undefined) St.fbp.add(a); }
+}
+function saveFbp() { LS.set(fbpKey(), [...St.fbp].map(a => St.dbg.fe.get(a).name)); }
+async function syncFbp() { try { await rq('fbp', { set: [...St.fbp] }); } catch (e) { } }
+function toggleFbp(a) {
+  if (St.fbp.has(a)) St.fbp.delete(a);
+  else { if (St.fbp.size >= 16) return alert('No máximo 16 pontos de parada de função ao mesmo tempo.'); St.fbp.add(a); }
+  saveFbp(); syncFbp(); updateCodeMarks(); renderFileList();
 }
 function fnOf(addr) { const s = St.sym && St.sym(addr); return s ? s.name : hex8(addr & ~0xf); }
 function taskName(h) { return St.taskName.get(h) || hex8(h); }
@@ -448,6 +593,7 @@ $('tabs').onclick = e => {
   for (const s of document.querySelectorAll('main section')) s.classList.toggle('act', s.id === 's-' + t);
   if (t === 'crash') loadCrash();
   if (t === 'vars') renderSyms();
+  if (t === 'code') openCode(St.code.f >= 0 ? St.code.f : undefined);
 };
 
 /* ---------------------------------------------------------------- info do chip */
@@ -484,6 +630,11 @@ async function loadEmbeddedSymbols() {
     };
     useElf(elf, d.sha);
     St.symEmbedded = true;
+    St.dbg = buildDbg(d);
+    St.lineCache = new Map();
+    St.code = { f: -1, rows: [], marked: [] };
+    loadFbp(); syncFbp(); renderFileList();
+    if (St.tab === 'code') openCode();
     renderElfState();
     return true;
   } catch (e) { return false; }
@@ -544,6 +695,8 @@ $('elfin').onchange = async e => {
     const elf = Core.parseElf(buf);
     const sha = Core.sha256hex(new Uint8Array(buf));
     St.symEmbedded = false;
+    St.dbg = null;   /* codigo e linhas eram do firmware; com outro .elf podem nao bater */
+    renderFileList();
     useElf(elf, sha);
     /* guarda os simbolos no navegador para nao precisar carregar de novo enquanto o firmware for o mesmo */
     if (elfMatches(elf, sha) === true && !LS.set('webdbg.elf.' + devKey(), { elf, sha })) console.warn('símbolos grandes demais para guardar no navegador');
@@ -745,18 +898,184 @@ $('vaddbtn').onclick = () => {
 };
 
 /* ---------------------------------------------------------------- pontos de parada */
+/* roda sempre: a faixa "tarefa parada" aparece em qualquer aba */
 async function pollPoints() {
-  if (St.tab !== 'points') return;
   const r = await rq('points');
-  if (!r.points.length) { $('tpoints').innerHTML = '<tr><td class="empty">Nenhum ponto registrado ainda. Use DBG_POINT("nome") no código.</td></tr>'; return; }
-  let h = '<tr><th>Nome</th><th>Arquivo:linha</th><th class="n">Passagens</th><th>Ativo</th><th>Situação</th></tr>';
-  for (const p of r.points) {
-    h += `<tr><td><b>${esc(p.name)}</b></td><td class="mono small">${esc(p.file)}:${p.line}</td><td class="n">${p.hits}</td><td><input type="checkbox" class="pen" data-p="${p.p}" ${p.en ? 'checked' : ''}></td><td>${p.paused ? `<span class="bad">tarefa <b>${esc(p.paused)}</b> parada aqui</span> <button class="b pri pgo" data-p="${p.p}">Continuar</button>` : '<span class="mut">—</span>'}</td></tr>`;
+  St.points = r.points; St.stops = r.stops || [];
+  /* depois de um reset o ESP volta sem os pontos de funcao: manda de novo */
+  const dev = (r.fbp || []).slice().sort().join(), mine = [...St.fbp].sort().join();
+  if (St.dbg && dev !== mine) syncFbp();
+  renderStops();
+  if (St.tab === 'points') renderPointsTable();
+  if (St.tab === 'code') updateCodeMarks();
+}
+function renderPointsTable() {
+  let h = '';
+  if (St.fbp.size) {
+    h += '<tr><th colspan="5">Entrada de função (aba Código)</th></tr>';
+    for (const a of St.fbp) {
+      const e = St.dbg && St.dbg.fe.get(a);
+      h += `<tr><td><b>${esc(e ? e.name : hex8(a))}</b></td><td class="mono small">${e ? `<a href="#" data-goto="${e.f}:${e.l}">${esc(baseName(St.dbg.files[e.f]))}:${e.l}</a>` : ''}</td><td></td><td><input type="checkbox" class="fen" data-a="${a}" checked></td><td></td></tr>`;
+    }
+  }
+  h += '<tr><th>DBG_POINT</th><th>Arquivo:linha</th><th class="n">Passagens</th><th>Ativo</th><th>Situação</th></tr>';
+  if (!St.points.length) h += '<tr><td colspan="5" class="empty">Nenhum ainda. Use DBG_POINT("nome") no código; ele aparece depois da primeira passagem.</td></tr>';
+  for (const p of St.points) {
+    const fi = fileIdxOf(p.path);
+    const loc = fi >= 0 ? `<a href="#" data-goto="${fi}:${p.line}">${esc(p.file)}:${p.line}</a>` : `${esc(p.file)}:${p.line}`;
+    h += `<tr><td><b>${esc(p.name)}</b></td><td class="mono small">${loc}</td><td class="n">${p.hits}</td><td><input type="checkbox" class="pen" data-p="${p.p}" ${p.en ? 'checked' : ''}></td><td>${p.paused ? `<span class="bad">tarefa <b>${esc(p.paused)}</b> parada aqui</span> <button class="b pri pgo" data-p="${p.p}">Continuar</button>` : '<span class="mut">—</span>'}</td></tr>`;
   }
   $('tpoints').innerHTML = h;
 }
-$('tpoints').onchange = async e => { if (e.target.classList.contains('pen')) { await rq('point', { p: +e.target.dataset.p, en: e.target.checked }).catch(err => alert(err.message)); pollPoints(); } };
+const NOISE = /^(__cyg_profile_func_enter|pause_here|capture_backtrace|esp_backtrace_get_start|fbp_enabled)$/;
+function renderStops() {
+  let h = '';
+  for (const s of St.stops) {
+    const e = St.dbg && St.dbg.fe.get(s.fn);
+    const where = e ? `<b>${esc(e.name)}</b> <a href="#" class="loc" data-goto="${e.f}:${e.l}">${esc(baseName(St.dbg.files[e.f]))}:${e.l}</a>` : symHtml(s.fn);
+    const bt = (s.bt || []).filter(a => !NOISE.test(fnOf(a - 1)));
+    h += `<div class="alert">⏸ Tarefa <b>${esc(s.task)}</b> parada na entrada de ${where} <span class="mut">· chamada por</span> ${symHtml(s.caller, true)} <span class="mut">· há ${fmtMs(s.ms)}</span>
+      <button class="b pri sgo" data-i="${s.i}">Continuar</button>
+      ${bt.length ? `<details style="flex-basis:100%"><summary class="small">pilha de chamadas</summary><ol class="mono small">${bt.map(a => `<li>${symHtml(a, true)}</li>`).join('')}</ol></details>` : ''}</div>`;
+  }
+  for (const p of St.points) if (p.paused) {
+    const fi = fileIdxOf(p.path);
+    h += `<div class="alert">⏸ Tarefa <b>${esc(p.paused)}</b> parada no DBG_POINT <b>${esc(p.name)}</b> ${fi >= 0 ? `<a href="#" class="loc" data-goto="${fi}:${p.line}">${esc(p.file)}:${p.line}</a>` : esc(p.file) + ':' + p.line} <button class="b pri pgo" data-p="${p.p}">Continuar</button></div>`;
+  }
+  if (St.stops.length > 1) h += '<div class="row"><button class="b sgoall">Continuar todas</button></div>';
+  if ($('stops').innerHTML !== h) $('stops').innerHTML = h;
+}
+$('stops').onclick = async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.classList.contains('sgo')) await rq('fgo', { i: +b.dataset.i }).catch(err => alert(err.message));
+  if (b.classList.contains('sgoall')) await rq('fgo', { i: -1 }).catch(err => alert(err.message));
+  if (b.classList.contains('pgo')) await rq('go', { p: +b.dataset.p }).catch(err => alert(err.message));
+  pollPoints();
+};
+$('tpoints').onchange = async e => {
+  if (e.target.classList.contains('pen')) { await rq('point', { p: +e.target.dataset.p, en: e.target.checked }).catch(err => alert(err.message)); pollPoints(); }
+  if (e.target.classList.contains('fen')) { toggleFbp(+e.target.dataset.a); renderPointsTable(); }
+};
 $('tpoints').onclick = async e => { if (e.target.classList.contains('pgo')) { await rq('go', { p: +e.target.dataset.p }).catch(err => alert(err.message)); pollPoints(); } };
+/* qualquer "arquivo:linha" clicavel abre a aba Codigo nessa linha */
+document.addEventListener('click', e => {
+  const a = e.target.closest('[data-goto]'); if (!a) return;
+  e.preventDefault();
+  const [f, l] = a.dataset.goto.split(':').map(Number);
+  openCode(f, l);
+});
+
+/* ---------------------------------------------------------------- aba Codigo */
+function renderFileList() {
+  if (!St.dbg) { $('cfiles').innerHTML = '<div class="empty">O código aparece quando o firmware é compilado com o scripts/webdbg_symbols.py.</div>'; return; }
+  const count = new Array(St.dbg.files.length).fill(0);
+  for (const a of St.fbp) { const e = St.dbg.fe.get(a); if (e) count[e.f]++; }
+  for (const p of St.points) if (p.en) { const fi = fileIdxOf(p.path); if (fi >= 0) count[fi]++; }
+  const order = St.dbg.files.map((f, i) => i).sort((x, y) => St.dbg.files[x].localeCompare(St.dbg.files[y]));
+  $('cfiles').innerHTML = order.map(i => `<div data-f="${i}" class="${i === St.code.f ? 'act' : ''}" title="${esc(St.dbg.files[i])}">${count[i] ? `<span class="cnt">${count[i]}</span>` : ''}${esc(St.dbg.files[i])}</div>`).join('');
+}
+$('cfiles').onclick = e => { const d = e.target.closest('[data-f]'); if (d) openCode(+d.dataset.f); };
+function openCode(f, line) {
+  if (St.tab !== 'code') { $('tabs').querySelector('[data-t="code"]').click(); }
+  if (!St.dbg) { renderFileList(); return; }
+  if (f === undefined || f < 0) {   /* primeiro arquivo com funcoes que aceitam ponto de parada */
+    let best = -1, n = -1;
+    const c = new Array(St.dbg.files.length).fill(0);
+    for (const e of St.dbg.fe.values()) if (e.inst) c[e.f]++;
+    c.forEach((v, i) => { if (v > n) { n = v; best = i; } });
+    f = best;
+  }
+  if (f !== St.code.f) renderCode(f);
+  renderFileList();
+  const note = !St.info || St.info.fbp ? '' : '<span class="warn">Este firmware não tem os ganchos de função: os ○ não vão parar. Acrescente no platformio.ini: <span class="mono">build_src_flags = -finstrument-functions -finstrument-functions-exclude-file-list=.platformio</span></span>';
+  $('cnote').innerHTML = note;
+  if (line) {
+    const el = St.code.rows[line - 1];
+    if (el) { el.scrollIntoView({ block: 'center' }); el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); }
+  }
+}
+function renderCode(f) {
+  const L = St.dbg.lines[f];
+  let inC = false, h = '';
+  for (let i = 0; i < L.length; i++) {
+    const r = Core.hlLine(L[i], inC);
+    inC = r.inC;
+    h += `<div class="ln"><span class="g"></span><span class="no">${i + 1}</span><span class="tx">${r.html || ' '}</span></div>`;
+  }
+  $('cview').innerHTML = h;
+  St.code = { f, rows: [...$('cview').children], marked: [] };
+  $('cname').textContent = St.dbg.files[f];
+  updateCodeMarks();
+}
+/* % das amostras (ultimos 3 s, todos os nucleos) que cairam em cada linha do arquivo f */
+function lineHeat(f) {
+  const heat = new Map();
+  let total = 0;
+  if (!St.lineCache) St.lineCache = new Map();
+  for (let c = 0; c < St.samples.length; c++) {
+    const s = stats(c, 3000);
+    total += s.n;
+    for (const [pc] of s.win) {
+      let r = St.lineCache.get(pc);
+      if (r === undefined) { r = St.dbg.lineOf(pc); St.lineCache.set(pc, r); }
+      if (r && r.f === f) heat.set(r.l, (heat.get(r.l) || 0) + 1);
+    }
+  }
+  return { heat, total };
+}
+function updateCodeMarks() {
+  const f = St.code.f;
+  if (f < 0 || !St.dbg) return;
+  const rows = St.code.rows;
+  for (const el of St.code.marked) {
+    el.classList.remove('bp', 'here'); el.removeAttribute('data-here'); el.removeAttribute('title');
+    const g = el.firstChild; g.className = 'g'; g.textContent = ''; g.removeAttribute('title'); delete g.dataset.a; delete g.dataset.p;
+    const ht = el.querySelector('.ht'); if (ht) ht.remove();
+  }
+  const marked = [];
+  for (const e of St.dbg.fe.values()) {
+    if (e.f !== f || !rows[e.l - 1]) continue;
+    const el = rows[e.l - 1], g = el.firstChild, on = St.fbp.has(e.a);
+    g.className = 'g' + (e.inst ? ' can' : '');
+    g.textContent = on ? '●' : e.inst ? '○' : '·';
+    g.dataset.a = e.a;
+    g.title = e.inst ? `${e.name}: clique para ${on ? 'tirar' : 'pôr'} o ponto de parada` : `${e.name}: sem gancho (este arquivo não é compilado com -finstrument-functions)`;
+    if (on) el.classList.add('bp');
+    marked.push(el);
+  }
+  for (const p of St.points) {
+    if (fileIdxOf(p.path) !== f || !rows[p.line - 1]) continue;
+    const el = rows[p.line - 1], g = el.firstChild;
+    delete g.dataset.a;
+    g.className = 'g can'; g.textContent = p.en ? '◆' : '◇'; g.dataset.p = p.p; g.dataset.en = p.en ? 1 : 0;
+    g.title = `DBG_POINT "${p.name}": clique para ${p.en ? 'desativar' : 'ativar'}`;
+    if (p.en) el.classList.add('bp');
+    marked.push(el);
+  }
+  const here = (l, txt) => { const el = rows[l - 1]; if (el) { el.classList.add('here'); el.dataset.here = txt; marked.push(el); } };
+  for (const s of St.stops) { const e = St.dbg.fe.get(s.fn); if (e && e.f === f) here(e.l, '⏸ ' + s.task); }
+  for (const p of St.points) if (p.paused && fileIdxOf(p.path) === f) here(p.line, '⏸ ' + p.paused);
+  const { heat, total } = lineHeat(f);
+  let mx = 0;
+  for (const v of heat.values()) mx = Math.max(mx, v);
+  for (const [l, v] of heat) {
+    const el = rows[l - 1]; if (!el) continue;
+    const d = document.createElement('span');
+    d.className = 'ht'; d.style.width = Math.max(3, 260 * v / mx) + 'px';
+    el.appendChild(d);
+    el.title = `${(100 * v / total).toFixed(1)}% das amostras dos últimos 3 s`;
+    marked.push(el);
+  }
+  St.code.marked = marked;
+}
+$('cview').onclick = async e => {
+  const ln = e.target.closest('.ln'); if (!ln) return;
+  const g = ln.firstChild;
+  if (g.dataset.a && g.classList.contains('can')) return toggleFbp(+g.dataset.a);
+  if (g.dataset.a) { $('cnote').innerHTML = '<span class="warn">Essa função não tem o gancho (o arquivo não é compilado com -finstrument-functions).</span>'; return; }
+  if (g.dataset.p) { await rq('point', { p: +g.dataset.p, en: g.dataset.en !== '1' }).catch(err => alert(err.message)); return pollPoints(); }
+  if (e.target === g || e.target.classList.contains('no')) $('cnote').innerHTML = '<span class="mut">Nesta linha não dá: o ponto de parada fica na primeira linha de uma função (○) ou num DBG_POINT (◇). Para parar no meio de uma função, ponha um DBG_POINT("nome") ali.</span>';
+};
 
 /* ---------------------------------------------------------------- caixa-preta e core dump */
 const XT_CAUSE = { 0: 'IllegalInstruction', 2: 'InstructionFetchError', 3: 'LoadStoreError', 6: 'IntegerDivideByZero', 9: 'LoadStoreAlignment', 20: 'InstFetchProhibited', 28: 'LoadProhibited (leitura de endereço inválido)', 29: 'StoreProhibited (escrita em endereço inválido)' };
@@ -850,7 +1169,8 @@ loop(pollInfo, 3000);
 loop(pollSamples, 200);
 loop(pollTasks, 1000);
 loop(pollWatches, 250);
-loop(pollPoints, 1000);
+loop(pollPoints, 700);
+setInterval(() => { if (St.tab === 'code') updateCodeMarks(); }, 1000);
 loop(async () => { if (St.tab === 'mem' && $('mauto').checked) await readMem(); }, 500);
 setInterval(() => { if (St.tab === 'where' && !$('freeze').checked) renderWhere(); }, 500);
 })();

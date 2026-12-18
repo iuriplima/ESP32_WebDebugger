@@ -72,6 +72,27 @@ bool webdbg_trace_get(void *task, const char **file, int *line, uint32_t *tick);
 webdbg_point_t *webdbg_points_first(void);
 webdbg_point_t *webdbg_point_find(uint32_t id);
 
+/* ---- webdbg_breaks.c: pontos de parada na entrada de funcoes (-finstrument-functions) ----------- */
+#define WEBDBG_MAX_FBP   16   /* funcoes com ponto ativo ao mesmo tempo */
+#define WEBDBG_MAX_STOPS 8    /* tarefas paradas ao mesmo tempo */
+#define WEBDBG_STOP_BT   16   /* niveis da pilha de chamadas guardados (so Xtensa) */
+
+typedef struct {
+    void *volatile task;      /* tarefa parada (NULL = posicao livre) */
+    uint32_t fn;              /* funcao em que parou */
+    uint32_t caller;          /* endereco de onde ela foi chamada */
+    uint32_t since;           /* tick em que parou */
+    uint32_t bt[WEBDBG_STOP_BT];
+    int depth;
+    volatile bool release;    /* "Continuar" */
+} webdbg_stop_t;
+
+bool webdbg_fbp_available(void);
+int webdbg_fbp_set(const uint32_t *addrs, int n);
+int webdbg_fbp_get(uint32_t *out, int max);
+const webdbg_stop_t *webdbg_stops(void);
+void webdbg_stop_release(int idx);   /* -1 = todas */
+
 /* ---- webdbg_wifi.cpp ------------------------------------------------------------------------------ */
 esp_err_t webdbg_wifi_start(void);
 const char *webdbg_wifi_desc(void);
