@@ -68,6 +68,12 @@ build_flags =
     -DWEBDBG_ALLOW_WRITE=0
 ```
 
+**Projeto que já tem Wi-Fi e servidor web:** use `-DWEBDBG_WIFI_MODE=2 -DWEBDBG_PORT=8080`. O
+depurador aproveita a rede da aplicação e atende em `http://<ip-do-esp>:8080`, sem disputar a
+porta 80. Nesse modo, chame `webdbg_start()` **depois** que a aplicação ligar o Wi-Fi.
+
+Para regenerar a página embutida sem o pre-script: `python scripts/embed_web.py`.
+
 ## Como funciona
 
 - **Amostragem de PC:** a cada tick do FreeRTOS (1 ms) um gancho na interrupção do tick lê, no

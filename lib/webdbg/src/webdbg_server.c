@@ -686,6 +686,8 @@ static esp_err_t coredump_handler(httpd_req_t *req)
 esp_err_t webdbg_server_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.server_port = WEBDBG_PORT;
+    cfg.ctrl_port = 32768 + (WEBDBG_PORT % 1000);   /* porta interna; nao pode repetir entre servidores */
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
     cfg.max_open_sockets = 4;

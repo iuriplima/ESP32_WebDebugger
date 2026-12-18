@@ -10,11 +10,23 @@
 static const char *TAG = "webdbg";
 static char s_desc[96] = "Wi-Fi ainda nao iniciado";
 
+/* ":8080" quando a porta nao e a 80 */
+static const char *port_sfx(void)
+{
+    static char sfx[8];
+    if (WEBDBG_PORT == 80) {
+        return "";
+    }
+    snprintf(sfx, sizeof(sfx), ":%d", WEBDBG_PORT);
+    return sfx;
+}
+
 extern "C" const char *webdbg_wifi_desc(void)
 {
 #if WEBDBG_WIFI_MODE == 1
     if (WiFi.status() == WL_CONNECTED) {
-        snprintf(s_desc, sizeof(s_desc), "STA %s, http://%s", WEBDBG_STA_SSID, WiFi.localIP().toString().c_str());
+        snprintf(s_desc, sizeof(s_desc), "STA %s, http://%s%s", WEBDBG_STA_SSID, WiFi.localIP().toString().c_str(),
+                 port_sfx());
     } else {
         snprintf(s_desc, sizeof(s_desc), "STA %s: conectando", WEBDBG_STA_SSID);
     }
@@ -38,20 +50,22 @@ extern "C" esp_err_t webdbg_wifi_start(void)
     if (!WiFi.softAP(ssid, pass, 1, 0, 4)) {
         return ESP_FAIL;
     }
-    snprintf(s_desc, sizeof(s_desc), "AP %s, http://%s", ssid, WiFi.softAPIP().toString().c_str());
+    snprintf(s_desc, sizeof(s_desc), "AP %s, http://%s%s", ssid, WiFi.softAPIP().toString().c_str(), port_sfx());
     /* printf e nao ESP_LOGI: o Arduino esconde os logs de nivel info */
-    printf("[webdbg] rede \"%s\" (senha \"%s\"): abra http://%s\n", ssid, pass ? pass : "",
-           WiFi.softAPIP().toString().c_str());
+    printf("[webdbg] rede \"%s\" (senha \"%s\"): abra http://%s%s\n", ssid, pass ? pass : "",
+           WiFi.softAPIP().toString().c_str(), port_sfx());
 #elif WEBDBG_WIFI_MODE == 1
     WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) {
-        printf("[webdbg] conectado: abra http://%s\n", WiFi.localIP().toString().c_str());
+        printf("[webdbg] conectado: abra http://%s%s\n", WiFi.localIP().toString().c_str(), port_sfx());
     }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     WiFi.begin(WEBDBG_STA_SSID, WEBDBG_STA_PASS);
     printf("[webdbg] conectando em \"%s\"; o endereco aparece no monitor serial quando conectar\n", WEBDBG_STA_SSID);
 #else
-    snprintf(s_desc, sizeof(s_desc), "Wi-Fi controlado pela aplicacao");
+    /* o Wi-Fi e da aplicacao: o depurador so precisa da pilha de rede ja iniciada */
+    snprintf(s_desc, sizeof(s_desc), "Wi-Fi da aplicacao, porta %d", WEBDBG_PORT);
+    printf("[webdbg] usando o Wi-Fi da aplicacao: abra http://<ip-do-esp>%s\n", port_sfx());
 #endif
     return ESP_OK;
 }

@@ -23,6 +23,11 @@
 #define WEBDBG_STA_PASS ""
 #endif
 
+/* Porta do servidor do depurador (troque se o projeto ja tem servidor web na 80) */
+#ifndef WEBDBG_PORT
+#define WEBDBG_PORT 80
+#endif
+
 /* 1 = a pagina pode alterar variaveis; 0 = so leitura */
 #ifndef WEBDBG_ALLOW_WRITE
 #define WEBDBG_ALLOW_WRITE 1
