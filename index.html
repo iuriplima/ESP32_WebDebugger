@@ -77,6 +77,20 @@ canvas.spark{vertical-align:middle}
 #stops .alert{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
 .alert.walk{background:var(--accbg);border-color:var(--acc)}
 .stepb{display:inline-flex;flex-wrap:wrap;gap:4px}
+.cmenu{position:absolute;z-index:50;background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.25);padding:4px;display:flex;flex-direction:column;min-width:230px}
+.cmenu button{background:none;border:0;color:var(--fg);text-align:left;padding:7px 10px;border-radius:5px;cursor:pointer;font:inherit}
+.cmenu button:hover{background:var(--accbg)}
+.vtip{position:absolute;z-index:60;max-width:min(560px,90vw);background:var(--card);border:1px solid var(--line);border-radius:7px;padding:6px 9px;box-shadow:0 6px 20px rgba(0,0,0,.25);font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word;pointer-events:none}
+.vtip .ty{color:var(--mut)}
+.g.lp{color:#a855f7}
+.ln.ran .no{color:var(--ok);font-weight:600}
+.ln.notran .no{color:var(--bad);opacity:.75}
+.covp{color:var(--mut);font-size:11px;margin-left:4px}
+.path{margin:4px 0 0;padding-left:0;list-style:none}
+.path li{padding:1px 0}
+.path li.last{font-weight:600}
+.lplist{max-height:280px;overflow:auto}
+.lplist>div{padding:2px 0;border-bottom:1px solid var(--line)}
 .loc{color:var(--mut);font-size:12px;margin-left:4px}
 @media (max-width:640px){main{padding:10px}.grid{grid-template-columns:1fr}.hide-sm{display:none}.codegrid{grid-template-columns:1fr}}
 </style>
@@ -113,12 +127,22 @@ canvas.spark{vertical-align:middle}
     <div class="card" style="padding:0">
       <div class="row" style="padding:10px 14px 6px;margin:0">
         <b id="cname" class="mono"></b>
-        <span class="mut small">○ clique para parar quando uma tarefa chegar na linha · ◇ DBG_POINT · faixa azul = onde o processador passa mais tempo (3 s)</span>
-        <label class="small" style="margin-left:auto" title="Quando uma tarefa parar num ponto, abre esta aba no arquivo e na linha"><input type="checkbox" id="autostop" checked> abrir o código quando uma tarefa parar</label>
+        <span class="mut small">○ clique para parar quando uma tarefa chegar na linha · botão direito: executar até aqui · mouse sobre uma variável mostra o valor · ◉ ponto de log · ◇ DBG_POINT · faixa azul = onde o processador passa mais tempo (3 s)</span>
+        <label class="small" style="margin-left:auto" title="Conta quantas vezes cada linha com ○ executou desde que você ligou: número verde = executou (passe o mouse para ver quantas vezes), vermelho = ainda não"><input type="checkbox" id="covon"> linhas que rodaram</label>
+        <button class="b small" id="covzero" hidden title="Começa a contagem de novo">zerar</button>
+        <label class="small" title="Quando uma tarefa parar num ponto, abre esta aba no arquivo e na linha"><input type="checkbox" id="autostop" checked> abrir o código quando uma tarefa parar</label>
       </div>
       <div id="cnote" class="small" style="padding:0 14px 8px"></div>
       <div id="cview" class="code"></div>
     </div>
+  </div>
+  <div class="card" id="lpcard" hidden>
+    <div class="row" style="margin:0 0 6px">
+      <h3 style="margin:0">Pontos de log</h3>
+      <span class="mut small">◉ a tarefa passa sem parar; cada passagem registra a hora, a tarefa e as variáveis escolhidas (mais recente em cima)</span>
+      <button class="b small" id="lpclear" style="margin-left:auto">Limpar</button>
+    </div>
+    <div id="lplist" class="mono small lplist"></div>
   </div>
 </section>
 
@@ -172,6 +196,11 @@ canvas.spark{vertical-align:middle}
   <div class="card">
     <h3>Caixa-preta (antes do último reset)</h3>
     <div id="bb" class="small"></div>
+  </div>
+  <div class="card">
+    <h3>Caminho até o reset</h3>
+    <div class="mut small" style="margin-bottom:6px">Últimas linhas do projeto que cada núcleo executou antes do reset, da mais antiga para a última (em negrito). Repetições seguidas viram ×N; laços de até 6 linhas viram ↻.</div>
+    <div id="trailbb" class="small"></div>
   </div>
   <div class="card">
     <h3>Core dump gravado na flash</h3>
@@ -420,6 +449,203 @@ const Core = (() => {
     return { off: idx * sz, bytes: b };
   }
 
+  /* ---- tipos do DWARF (symbols.json "ty", ver tools/webdbg_dwarf.py) ----
+   * b [nome, tam, codif.]  p [alvo, tam]  q [qualif., alvo]  t [nome, alvo]  s/u [nome, tam, membros]
+   * a [elemento, dimensoes]  e [nome, tam, [[nome, valor]]]  f (funcao); alvo -1 = void */
+  function tyStrip(ty, i) {
+    for (let n = 0; i >= 0 && ty[i] && (ty[i][0] === 'q' || ty[i][0] === 't') && n < 32; n++) i = ty[i][2];
+    return i;
+  }
+  function typeName(ty, i, depth) {
+    const e = i >= 0 ? ty[i] : null;
+    if (!e) return 'void';
+    if ((depth || 0) > 6) return '…';
+    const d = (depth || 0) + 1;
+    switch (e[0]) {
+      case 'b': return e[1] === '_Bool' ? 'bool' : e[1];
+      case 'p': return typeName(ty, e[1], d) + '*';
+      case 'q': return e[1] === 'volatile' || e[1] === 'restrict' ? typeName(ty, e[2], d) : e[1] + ' ' + typeName(ty, e[2], d);
+      case 't': return e[1];
+      case 's': case 'u': return e[1] || (e[0] === 's' ? 'struct {…}' : 'union {…}');
+      case 'a': return typeName(ty, e[1], d) + e[2].map(n => '[' + (n || '') + ']').join('');
+      case 'e': return e[1] ? 'enum ' + e[1] : 'enum';
+      case 'f': return 'função';
+    }
+    return '?';
+  }
+  function typeSize(ty, i) {
+    const j = tyStrip(ty, i), e = j >= 0 ? ty[j] : null;
+    if (!e) return 0;
+    if (e[0] === 'a') return typeSize(ty, e[1]) * e[2].reduce((x, n) => x * (n || 0), 1);
+    if (e[0] === 'p') return e[2] || 4;
+    return e[0] === 'f' ? 0 : e[2] || 0;
+  }
+  function intAt(dv, off, size, signed) {
+    if (size === 1) return signed ? dv.getInt8(off) : dv.getUint8(off);
+    if (size === 2) return signed ? dv.getInt16(off, true) : dv.getUint16(off, true);
+    if (size === 4) return signed ? dv.getInt32(off, true) : dv.getUint32(off, true);
+    if (size === 8) return signed ? dv.getBigInt64(off, true) : dv.getBigUint64(off, true);
+    return 0;
+  }
+  const isCharType = e => e && e[0] === 'b' && e[2] === 1 && (e[3] === 6 || e[3] === 8 || /char/.test(e[1]));
+  function fmtChar(c) { return c >= 32 && c < 127 ? `${c} '${String.fromCharCode(c)}'` : String(c); }
+  function cString(b, off, n) {
+    let t = '';
+    for (let k = 0; k < n && off + k < b.length; k++) { const c = b[off + k]; if (!c) break; t += c >= 32 && c < 127 ? String.fromCharCode(c) : '·'; }
+    return JSON.stringify(t);
+  }
+  /* valor com o tipo do DWARF, a partir dos bytes (b) no deslocamento off */
+  function fmtTyped(ty, i, b, off, depth) {
+    off = off || 0; depth = depth || 0;
+    const j = tyStrip(ty, i), e = j >= 0 ? ty[j] : null;
+    if (!e) return '?';
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    const size = typeSize(ty, j);
+    if (e[0] !== 'a' && e[0] !== 's' && e[0] !== 'u' && off + size > b.length) return '…';
+    switch (e[0]) {
+      case 'b': {
+        const sz = e[2], enc = e[3];
+        if (enc === 4) return sz === 4 ? fmtNum(dv.getFloat32(off, true), 'f32') : sz === 8 ? fmtNum(dv.getFloat64(off, true), 'f64') : '?';
+        if (enc === 2) return intAt(dv, off, sz, false) ? 'true' : 'false';
+        const v = intAt(dv, off, sz, enc === 5 || enc === 6 || enc === 0x0D);
+        return isCharType(e) ? fmtChar(Number(v) & 255) : String(v);
+      }
+      case 'p': return '0x' + dv.getUint32(off, true).toString(16).padStart(8, '0');
+      case 'e': {
+        const v = intAt(dv, off, e[2] || 4, true);
+        const m = e[3].find(x => x[1] === v || x[1] === (v >>> 0));
+        return m ? `${m[0]} (${v})` : String(v);
+      }
+      case 's': case 'u': {
+        if (depth > 2) return '{…}';
+        const parts = [];
+        for (const m of e[3].slice(0, 16)) {
+          let v;
+          if (m.length > 3) {   /* campo de bits */
+            const bo = m[4], bs = m[3], byte = off + (bo >> 3);
+            let raw = 0;
+            for (let k = 0; k < 4 && byte + k < b.length; k++) raw += b[byte + k] * 2 ** (8 * k);
+            v = String(Math.floor(raw / 2 ** (bo & 7)) % 2 ** bs);
+          } else v = fmtTyped(ty, m[2], b, off + m[1], depth + 1);
+          parts.push((m[0] || '?') + ': ' + v);
+        }
+        return '{' + parts.join(', ') + (e[3].length > 16 ? ', …' : '') + '}';
+      }
+      case 'a': {
+        const el = e[1], es = typeSize(ty, el), ee = ty[tyStrip(ty, el)];
+        const n = e[2][0] || 0;
+        if (isCharType(ee)) return cString(b, off, n || b.length - off);
+        if (!es) return '[…]';
+        /* dimensoes extras: cada item e um vetor das dimensoes seguintes */
+        const sub = e[2].length > 1 ? { ty: ty.concat([['a', el, e[2].slice(1)]]) } : null;
+        const T = sub ? sub.ty : ty, it = sub ? T.length - 1 : el, isz = typeSize(T, it);
+        const cnt = Math.min(n || 16, 16, Math.floor((b.length - off) / (isz || 1)));
+        const parts = [];
+        for (let k = 0; k < cnt; k++) parts.push(fmtTyped(T, it, b, off + k * isz, depth + 1));
+        return '[' + parts.join(', ') + (n > cnt ? ', …' : '') + ']';
+      }
+      case 'f': return 'função';
+    }
+    return '?';
+  }
+
+  /* ---- variaveis locais: onde estao na parada (expressoes DWARF de local) ----
+   * ctx: { reg(n) -> valor ou undefined (registrador que a chamada do gancho estragou), cfa }
+   * Devolve { mem: endereco } | { bytes } | { err: 'motivo' }. pieces: junta pedacos (registradores). */
+  function evalExpr(hex, ctx) {
+    const b = hexToBytes(hex), st = [];
+    const pieces = [];
+    let p = 0, loc = null;
+    const u32 = v => v >>> 0;
+    const uleb = () => { let r = 0, sh = 0, x; do { x = b[p++]; r += (x & 0x7f) * 2 ** sh; sh += 7; } while (x & 0x80); return r; };
+    const sleb = () => { let r = 0, sh = 0, x; do { x = b[p++]; r += (x & 0x7f) * 2 ** sh; sh += 7; } while (x & 0x80); if (x & 0x40) r -= 2 ** sh; return r; };
+    const reg = n => { const v = ctx.reg(n); if (v === undefined) throw new Error('reg'); return v; };
+    const le32 = v => new Uint8Array(new Uint32Array([u32(v)]).buffer);
+    try {
+      while (p < b.length) {
+        const op = b[p++];
+        if (op >= 0x30 && op <= 0x4f) st.push(op - 0x30);
+        else if (op >= 0x50 && op <= 0x6f) loc = { bytes: le32(reg(op - 0x50)) };
+        else if (op >= 0x70 && op <= 0x8f) { const n = op - 0x70, o = sleb(); st.push(u32(reg(n) + o)); }
+        else switch (op) {
+          case 0x03: st.push(b[p] | b[p + 1] << 8 | b[p + 2] << 16 | (b[p + 3] << 24 >>> 0)); st[st.length - 1] >>>= 0; p += 4; break;
+          case 0x08: st.push(b[p++]); break;
+          case 0x09: st.push((b[p++] << 24) >> 24); break;
+          case 0x0a: st.push(b[p] | b[p + 1] << 8); p += 2; break;
+          case 0x0b: st.push(((b[p] | b[p + 1] << 8) << 16) >> 16); p += 2; break;
+          case 0x0c: st.push(u32(b[p] | b[p + 1] << 8 | b[p + 2] << 16 | b[p + 3] << 24)); p += 4; break;
+          case 0x0d: st.push(b[p] | b[p + 1] << 8 | b[p + 2] << 16 | b[p + 3] << 24); p += 4; break;
+          case 0x10: st.push(uleb()); break;
+          case 0x11: st.push(sleb()); break;
+          case 0x12: st.push(st[st.length - 1]); break;
+          case 0x13: st.pop(); break;
+          case 0x16: { const a = st.pop(), c = st.pop(); st.push(a, c); break; }
+          case 0x1a: { const a = st.pop(); st.push(u32(st.pop() & a)); break; }
+          case 0x1c: { const a = st.pop(); st.push(u32(st.pop() - a)); break; }
+          case 0x1e: { const a = st.pop(); st.push(u32(Math.imul(st.pop(), a))); break; }
+          case 0x1f: st.push(u32(-st.pop())); break;
+          case 0x20: st.push(u32(~st.pop())); break;
+          case 0x21: { const a = st.pop(); st.push(u32(st.pop() | a)); break; }
+          case 0x22: { const a = st.pop(); st.push(u32(st.pop() + a)); break; }
+          case 0x23: st.push(u32(st.pop() + uleb())); break;
+          case 0x24: { const a = st.pop(); st.push(u32(st.pop() << a)); break; }
+          case 0x25: { const a = st.pop(); st.push(st.pop() >>> a); break; }
+          case 0x26: { const a = st.pop(); st.push(u32(st.pop() >> a)); break; }
+          case 0x27: { const a = st.pop(); st.push(u32(st.pop() ^ a)); break; }
+          case 0x90: loc = { bytes: le32(reg(uleb())) }; break;
+          case 0x91: { const o = sleb(); if (ctx.fb === undefined) throw new Error('fb'); st.push(u32(ctx.fb + o)); break; }
+          case 0x92: { const n = uleb(), o = sleb(); st.push(u32(reg(n) + o)); break; }
+          case 0x93: {   /* piece: este pedaco termina aqui */
+            const n = uleb();
+            if (!loc && st.length) loc = { mem: st.pop() };
+            pieces.push({ n, loc }); loc = null; break;
+          }
+          case 0x96: break;
+          case 0x9c: if (ctx.cfa === undefined) throw new Error('cfa'); st.push(ctx.cfa); break;
+          case 0x9e: { const n = uleb(); loc = { bytes: b.slice(p, p + n) }; p += n; break; }
+          case 0x9f: loc = { bytes: le32(st.pop()) }; break;
+          case 0xa3: case 0xf3: return { err: 'valor de entrada (já não existe neste ponto)' };
+          case 0xf2: case 0xa0: return { err: 'otimizada' };
+          default: return { err: 'expressão não suportada (0x' + op.toString(16) + ')' };
+        }
+      }
+    } catch (e) {
+      return { err: e.message === 'reg' ? 'num registrador que a chamada usa (sem valor aqui)' : 'sem o quadro da função' };
+    }
+    if (pieces.length) {
+      if (pieces.some(x => !x.loc || x.loc.mem !== undefined)) return { err: 'em pedaços na memória (não suportado)' };
+      const out = new Uint8Array(pieces.reduce((t, x) => t + x.n, 0));
+      let o = 0;
+      for (const x of pieces) { out.set(x.loc.bytes.slice(0, x.n), o); o += x.n; }
+      return { bytes: out };
+    }
+    if (loc) return loc;
+    if (st.length) return { mem: st.pop() };
+    return { err: 'otimizada' };
+  }
+  /* loc do symbols.json ("x" expressao, "l" lista por faixa, "k" constante) no endereco pc */
+  function evalLoc(loc, pc, ctx) {
+    if (!loc) return { err: 'otimizada' };
+    if (loc[0] === 'k') {
+      if (typeof loc[1] === 'string') return { bytes: hexToBytes(loc[1]) };
+      const v = loc[1], out = new Uint8Array(8), dv = new DataView(out.buffer);
+      dv.setUint32(0, v >>> 0, true); dv.setUint32(4, v < 0 ? 0xffffffff : Math.floor(v / 2 ** 32), true);
+      return { bytes: out };
+    }
+    if (loc[0] === 'x') return evalExpr(loc[1], ctx);
+    const e = loc[1].find(r => r[0] <= pc && pc < r[1]);
+    return e ? evalExpr(e[2], ctx) : { err: 'otimizada (não existe neste ponto)' };
+  }
+  /* CFA da funcao no endereco pc: regra do .debug_frame [[pc, registrador, deslocamento], ...] */
+  function cfaAt(rows, pc, reg) {
+    let r = null;
+    for (const x of rows || []) if (x[0] <= pc) r = x;
+    if (!r || r[1] < 0) return undefined;
+    const v = reg(r[1]);
+    return v === undefined ? undefined : (v + r[2]) >>> 0;
+  }
+  const inScope = (sc, pc) => !sc || sc.some(r => r[0] <= pc && pc < r[1]);
+
   /* endereco -> {f: indice do arquivo, l: linha}. rows = [end, arquivo, linha, ...] ordenado por end;
    * arquivo -1 = codigo de fora do projeto, -2 = fim de sequencia (endereco sem linha). */
   function makeLineMap(rows) {
@@ -477,7 +703,7 @@ const Core = (() => {
     return { html: out, inC: false };
   }
 
-  return { makeLineMap, declLine, hlLine, sha256hex, parseElf, demangle, makeSymbolizer, hexToBytes, bytesToHex, u32le, decodeSamples, TYPES, autoType, decodeValue, encodeValue };
+  return { makeLineMap, declLine, hlLine, sha256hex, parseElf, demangle, makeSymbolizer, hexToBytes, bytesToHex, u32le, decodeSamples, TYPES, autoType, decodeValue, encodeValue, tyStrip, typeName, typeSize, fmtTyped, evalExpr, evalLoc, cfaAt, inScope };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 /* ==CORE-FIM== */
@@ -538,7 +764,7 @@ const St = {
   taskName: new Map(), tasksPrev: null, cpu: new Map(),
   seq: [0, 0], samples: [[], []], lost: 0,
   tab: 'tasks',
-  dbg: null, fbp: new Set(), points: [], stops: [], steps: [], curStop: -1, stopKeys: new Set(), code: { f: -1, rows: [], marked: [] }
+  dbg: null, fbp: new Set(), points: [], stops: [], steps: [], curStop: -1, stopKeys: new Set(), locals: new Map(), lp: new Map(), log: [], logNext: 0, logLost: 0, code: { f: -1, rows: [], marked: [] }
 };
 const MAXS = 10000;   /* amostras guardadas por nucleo (10 s a 1 kHz) */
 
@@ -581,7 +807,10 @@ function buildDbg(d) {
     if (e.inst && !d.bp) add(a, e.f, e.l);
   }
   if (d.bp) for (let i = 0; i + 2 < d.bp.length; i += 3) add(d.bp[i], d.bp[i + 1], d.bp[i + 2]);
-  return { files: d.files, lines, lineOf: Core.makeLineMap(d.rows), fe, lineSites, siteLine, siteIsRet: !!d.bp };
+  /* tipos do DWARF e globais por nome (pode haver "static" com o mesmo nome em arquivos diferentes) */
+  const gvByName = new Map();
+  for (const [n, a, t, f] of d.gv || []) { if (!gvByName.has(n)) gvByName.set(n, []); gvByName.get(n).push({ a, t, f }); }
+  return { files: d.files, lines, lineOf: Core.makeLineMap(d.rows), fe, lineSites, siteLine, siteIsRet: !!d.bp, ty: d.ty || [], gvByName, lv: d.lv || [] };
 }
 /* funcao e linha de um endereco de parada (site) */
 const siteFn = a => fnOf(St.dbg && St.dbg.siteIsRet ? a - 1 : a);
@@ -699,7 +928,7 @@ async function loadEmbeddedSymbols() {
   if (!St.dbg) St.symNoCode = devKey();
   St.lineCache = new Map();
   St.code = { f: -1, rows: [], marked: [] };
-  loadFbp(); syncFbp(); renderFileList();
+  loadFbp(); syncFbp(); loadLp(); syncLp(); renderFileList(); renderLog();
   if (St.tab === 'code') {
     /* se ja havia tarefa parada (o codigo chegou depois do aviso), vai direto para a linha dela */
     const s = St.stops[0], p = St.points.find(q => q.paused);
@@ -866,6 +1095,11 @@ async function pollTasks() {
   St.tasksPrev = r;
   if (St.tab === 'tasks') renderTasks(r);
 }
+$('ttasks').onclick = async e => {
+  const b = e.target.closest('.tpause'); if (!b) return;
+  try { await rq('fpause', { h: +b.dataset.h }); } catch (err) { return alert(err.message); }
+  setTimeout(pollPoints, 80);
+};
 function topFnOfTask(h) {
   let best = null;
   for (let c = 0; c < St.samples.length; c++) {
@@ -877,7 +1111,8 @@ function topFnOfTask(h) {
 function renderTasks(r) {
   const multi = St.info && St.info.cores > 1;
   const rows = r.tasks.slice().sort((a, b) => (St.cpu.get(b.h) || 0) - (St.cpu.get(a.h) || 0) || a.name.localeCompare(b.name));
-  let h = `<tr><th>Tarefa</th><th>Estado</th>${multi ? '<th>Núcleo</th>' : ''}<th class="n">Prio</th><th class="n">CPU %</th><th class="n">Pilha livre</th><th>Onde</th><th class="hide-sm">Mais tempo em (3 s)</th><th class="hide-sm">Último DBG_TRACE</th></tr>`;
+  const canPause = St.info && St.info.step && St.dbg && St.dbg.siteIsRet;
+  let h = `<tr>${canPause ? '<th></th>' : ''}<th>Tarefa</th><th>Estado</th>${multi ? '<th>Núcleo</th>' : ''}<th class="n">Prio</th><th class="n">CPU %</th><th class="n">Pilha livre</th><th>Onde</th><th class="hide-sm">Mais tempo em (3 s)</th><th class="hide-sm">Último DBG_TRACE</th></tr>`;
   for (const t of rows) {
     const cpu = St.cpu.get(t.h);
     const st = t.on >= 0 ? `<b>Rodando</b>` : STATE[t.state] || t.state;
@@ -885,7 +1120,9 @@ function renderTasks(r) {
     const stk = t.stack < 512 ? `<span class="bad">${t.stack}</span>` : t.stack;
     const tf = topFnOfTask(t.h);
     const trace = t.tf ? `${esc(t.tf)}:${t.tl} <span class="mut">há ${fmtMs(t.ta)}</span>` : '<span class="mut">—</span>';
-    h += `<tr><td><b>${esc(t.name)}</b></td><td>${st}</td>${multi ? `<td>${core}</td>` : ''}<td class="n">${t.prio}</td><td class="n">${cpu === undefined ? '…' : cpu.toFixed(1)}</td><td class="n">${stk}</td><td>${symHtml(t.pc)}</td><td class="hide-sm">${tf ? esc(tf.f) + ` <span class="mut">${Math.round(100 * tf.k / tf.n)}%</span>` : '<span class="mut">—</span>'}</td><td class="hide-sm small">${trace}</td></tr>`;
+    const stopped = St.stops.some(x => x.h === t.h), walking = St.steps.some(x => x.h === t.h);
+    const pause = !canPause ? '' : `<td>${stopped ? '<span class="bad" title="Parada: veja o aviso no topo">⏸</span>' : walking ? '<span class="mut" title="Andando até o código do projeto">…</span>' : `<button class="b small tpause" data-h="${t.h}" title="Pausar: a tarefa para no próximo ○ que executar (só para no código do projeto)">⏸</button>`}</td>`;
+    h += `<tr>${pause}<td><b>${esc(t.name)}</b></td><td>${st}</td>${multi ? `<td>${core}</td>` : ''}<td class="n">${t.prio}</td><td class="n">${cpu === undefined ? '…' : cpu.toFixed(1)}</td><td class="n">${stk}</td><td>${symHtml(t.pc)}</td><td class="hide-sm">${tf ? esc(tf.f) + ` <span class="mut">${Math.round(100 * tf.k / tf.n)}%</span>` : '<span class="mut">—</span>'}</td><td class="hide-sm small">${trace}</td></tr>`;
   }
   $('ttasks').innerHTML = h;
 }
@@ -967,11 +1204,118 @@ $('vaddbtn').onclick = () => {
   addWatch(hex8(a), a, s);
 };
 
+/* ---------------------------------------------------------------- cobertura: linhas que rodaram */
+/* St.cov: endereço do bloco -> vezes que executou (null = desligado). A contagem é aproximada: os dois
+ * núcleos somam sem trava. */
+async function setCov(on, reset) {
+  try {
+    await rq('cov', { on, n: St.dbg ? St.dbg.siteLine.size : 512, reset: !!reset });
+    St.cov = on ? new Map() : null; St.covFull = false;
+    $('covon').checked = on; $('covzero').hidden = !on;
+    if (on) await pollCov(true);
+    updateCodeMarks(); renderFileList();
+  } catch (e) { $('covon').checked = false; alert(e.message); }
+}
+async function pollCov(force) {
+  if (!St.cov || !St.dbg || (force !== true && St.tab !== 'code')) return;
+  const m = new Map();
+  let from = 0, full = false;
+  for (let k = 0; k < 64 && from >= 0; k++) {
+    const r = await rq('covget', { from });
+    if (!r.on) return setCov(true, true);   /* o ESP reiniciou: liga de novo */
+    full = r.full;
+    for (let i = 0; i + 16 <= r.hex.length; i += 16) m.set(Core.u32le(r.hex, i), Core.u32le(r.hex, i + 8));
+    from = r.next;
+  }
+  St.cov = m; St.covFull = full;
+  updateCodeMarks(); renderFileList();
+}
+function lineCount(k) { let n = 0; for (const a of St.dbg.lineSites.get(k) || []) n += St.cov.get(a) || 0; return n; }
+/* por arquivo: [linhas com ○ que executaram, linhas com ○] */
+function fileCoverage() {
+  const out = {};
+  for (const k of St.dbg.lineSites.keys()) {
+    const f = +k.split(':')[0];
+    out[f] = out[f] || [0, 0];
+    out[f][1]++;
+    if (lineCount(k)) out[f][0]++;
+  }
+  return out;
+}
+$('covon').onchange = e => setCov(e.target.checked, true);
+$('covzero').onclick = () => setCov(true, true);
+
+/* ---------------------------------------------------------------- pontos de log */
+/* St.lp: linha "f:l" -> nomes das variáveis. Guardados como "arquivo:linha" (como os pontos de parada). */
+const lpKey = () => 'webdbg.lp.' + (St.info ? St.info.app : 'x');
+function loadLp() {
+  St.lp = new Map();
+  if (!St.dbg) return;
+  const o = LS.get(lpKey(), {});
+  for (const s in o) {
+    const i = s.lastIndexOf(':'), f = St.dbg.files.indexOf(s.slice(0, i)), k = f + ':' + s.slice(i + 1);
+    if (f >= 0 && St.dbg.lineSites.has(k) && Array.isArray(o[s])) St.lp.set(k, o[s]);
+  }
+}
+function saveLp() { const o = {}; for (const [k, v] of St.lp) { const [f, l] = k.split(':'); o[St.dbg.files[f] + ':' + l] = v; } LS.set(lpKey(), o); }
+function lpVars(k) { const f = +k.split(':')[0]; return (St.lp.get(k) || []).map(n => ({ n, g: globalNamed(n, f) })); }
+function lpItems() {
+  const out = [];
+  for (const k of St.lp.keys()) {
+    const v = lpVars(k).filter(x => x.g).map(x => [x.g.a, x.g.s]);
+    for (const a of St.dbg.lineSites.get(k) || []) out.push({ a, v });
+  }
+  return out;
+}
+async function syncLp() { if (!St.dbg) return; try { await rq('lp', { set: lpItems() }); } catch (e) { alert('Pontos de log: ' + e.message); } }
+function editLp(k) {
+  const ans = prompt('Ponto de log: a cada passagem grava a hora e a tarefa, sem parar.\nVariáveis globais ou static para registrar junto (até 4, separadas por vírgula; pode deixar vazio):', (St.lp.get(k) || []).join(', '));
+  if (ans === null) return;
+  const f = +k.split(':')[0], names = ans.split(/[\s,;]+/).filter(Boolean).slice(0, 4);
+  const bad = names.filter(n => { const g = globalNamed(n, f); return !g || !(g.s > 0 && g.s <= 8); });
+  if (bad.length) return alert('Não dá para registrar: ' + bad.join(', ') + '\n(só variáveis globais ou static de até 8 bytes; de um vetor ou struct, use outra variável)');
+  const sites = [...St.lp.keys()].filter(x => x !== k).concat([k]).reduce((t, x) => t + (St.dbg.lineSites.get(x) || []).length, 0);
+  if (sites > 16) return alert('Pontos de log demais ao mesmo tempo: tire algum antes.');
+  St.lp.set(k, names); saveLp(); syncLp(); updateCodeMarks(); renderLog();
+  if (St.tab === 'points') renderPointsTable();
+}
+function removeLp(k) { St.lp.delete(k); saveLp(); syncLp(); updateCodeMarks(); renderLog(); if (St.tab === 'points') renderPointsTable(); }
+async function pollLog() {
+  if (!St.dbg || (!St.lp.size && !St.log.length)) return;
+  const r = await rq('lplog', { since: St.logNext });
+  if (St.lp.size && r.n === 0) syncLp();   /* o ESP reiniciou e perdeu os pontos */
+  St.logLost += r.lost;
+  for (const [seq, site, task, tick, hx] of r.recs) St.log.push({ seq, site, task, tick, hx });
+  if (St.log.length > 400) St.log.splice(0, St.log.length - 400);
+  St.logNext = r.next;
+  if (r.recs.length || r.lost) renderLog();
+}
+function fmtTick(ms) {
+  const s = Math.floor(ms / 1000), m = Math.floor(s / 60);
+  return (m ? m + ':' + String(s % 60).padStart(2, '0') : s) + '.' + String(ms % 1000).padStart(3, '0') + 's';
+}
+function renderLog() {
+  $('lpcard').hidden = !St.lp.size && !St.log.length;
+  if ($('lpcard').hidden || !St.dbg) return;
+  let h = St.logLost ? `<div class="warn">${St.logLost} passagem(ns) perdida(s): foram rápidas demais para a página buscar (o ESP guarda as últimas 128)</div>` : '';
+  for (const r of St.log.slice(-200).reverse()) {
+    const loc = siteLoc(r.site), k = loc && loc.f + ':' + loc.l, b = Core.hexToBytes(r.hx);
+    let off = 0;
+    const vals = (k ? lpVars(k) : []).filter(x => x.g).map(x => { const s = b.slice(off, off + x.g.s); off += x.g.s; return x.n + ' = ' + (s.length === x.g.s ? fmtVar(x.g, s) : '?'); });
+    const where = loc ? `<a href="#" class="loc" data-goto="${loc.f}:${loc.l}">${esc(baseName(St.dbg.files[loc.f]))}:${loc.l}</a>` : hex8(r.site);
+    h += `<div><span class="mut">${fmtTick(r.tick)}</span> ${r.task ? esc(taskName(r.task)) : '<i>interrupção</i>'} ${where} ${esc(vals.join(', '))}</div>`;
+  }
+  $('lplist').innerHTML = h || '<div class="mut">nenhuma passagem ainda</div>';
+}
+$('lpclear').onclick = () => { St.log = []; St.logLost = 0; renderLog(); };
+
 /* ---------------------------------------------------------------- pontos de parada */
 /* roda sempre: a faixa "tarefa parada" aparece em qualquer aba */
 async function pollPoints() {
   const r = await rq('points');
   St.points = r.points; St.stops = r.stops || []; St.steps = r.steps || [];
+  const live = new Set(St.stops.map(stopKey));
+  for (const k of St.locals.keys()) if (!live.has(k)) St.locals.delete(k);
   /* depois de um reset o ESP volta sem os pontos: manda de novo */
   const dev = (r.fbp || []).slice().sort().join(), mine = St.dbg ? fbpSites().sort().join() : dev;
   if (St.dbg && dev !== mine) syncFbp();
@@ -988,6 +1332,14 @@ function renderPointsTable() {
       h += `<tr><td><b>${esc(sites.length ? siteFn(sites[0]) : '')}</b></td><td class="mono small"><a href="#" data-goto="${f}:${l}">${esc(baseName(St.dbg.files[f]))}:${l}</a></td><td></td><td><input type="checkbox" class="fen" data-k="${k}" checked></td><td></td></tr>`;
     }
   }
+  if (St.lp.size && St.dbg) {
+    h += '<tr><th colspan="5">Pontos de log (registram sem parar)</th></tr>';
+    for (const [k, names] of St.lp) {
+      const [f, l] = k.split(':').map(Number), sites = new Set(St.dbg.lineSites.get(k) || []);
+      const n = St.log.filter(r => sites.has(r.site)).length;
+      h += `<tr><td><b>◉ ${esc(names.join(', ') || '(só a passagem)')}</b></td><td class="mono small"><a href="#" data-goto="${f}:${l}">${esc(baseName(St.dbg.files[f]))}:${l}</a></td><td class="n" title="passagens recebidas por esta página">${n}</td><td></td><td><button class="b small lpdel" data-k="${k}">Tirar</button></td></tr>`;
+    }
+  }
   h += '<tr><th>DBG_POINT</th><th>Arquivo:linha</th><th class="n">Passagens</th><th>Ativo</th><th>Situação</th></tr>';
   if (!St.points.length) h += '<tr><td colspan="5" class="empty">Nenhum ainda. Use DBG_POINT("nome") no código; ele aparece depois da primeira passagem.</td></tr>';
   for (const p of St.points) {
@@ -997,7 +1349,115 @@ function renderPointsTable() {
   }
   $('tpoints').innerHTML = h;
 }
-const NOISE = /^(__cyg_profile_func_enter|__sanitizer_cov_trace_pc|pause_here|capture_backtrace|esp_backtrace_get_start|fbp_enabled)$/;
+/* ---- variáveis locais da função parada ----
+ * Registradores que a parada traz (regs) por número DWARF: Xtensa a0..a7 = 0..7 (a8..a15 a chamada do
+ * gancho usa); RISC-V sp = 2, s0..s1 = 8..9, s2..s11 = 18..27 (os outros a chamada estraga). */
+const stopKey = s => s.i + ':' + (s.n || 0) + ':' + s.fn;
+function stopRegs(s) {
+  const r = s.regs || [];
+  if (!r.length) return () => undefined;
+  if (St.info && St.info.arch === 'riscv') return n => n === 2 ? s.fsp : n === 8 || n === 9 ? r[n - 8] : n >= 18 && n <= 27 ? r[n - 16] : undefined;
+  return n => n >= 0 && n < 8 ? r[n] >>> 0 : undefined;
+}
+async function computeLocals(s) {
+  const key = stopKey(s), out = { fn: siteFn(s.fn), rows: null };
+  St.locals.set(key, out);
+  const pc = St.dbg.siteIsRet ? s.fn - 1 : s.fn;
+  const fn = St.dbg.lv.find(f => f[0] <= pc && pc < f[1]);
+  if (!fn) { out.rows = []; out.note = 'sem informação de variáveis para esta função'; return; }
+  if (!s.regs || !s.regs.length) out.note = 'esta parada não trouxe os registradores: só aparecem as constantes e as globais';
+  const reg = stopRegs(s), ty = St.dbg.ty;
+  const cfa = Core.cfaAt(fn[3], pc, reg);
+  const ctx = { reg, cfa, fb: fn[2] === '9c' ? cfa : undefined };
+  if (fn[2] && fn[2] !== '9c') { const r = Core.evalExpr(fn[2], ctx); if (r.mem !== undefined) ctx.fb = r.mem; }
+  const rows = [], reads = [];
+  for (const [name, t, kind, scope, loc] of fn[4]) {
+    if (!Core.inScope(scope, pc)) continue;
+    const size = Core.typeSize(ty, t) || 4;
+    const r = Core.evalLoc(loc, pc, ctx);
+    const row = { name, t, param: kind === 0, size, text: null, err: r.err };
+    if (r.bytes) row.text = Core.fmtTyped(ty, t, r.bytes.length >= size ? r.bytes : padTo(r.bytes, size));
+    else if (r.mem !== undefined) { row.addr = r.mem; reads.push(row); }
+    rows.push(row);
+  }
+  if (reads.length) {
+    try {
+      const v = await rq('readm', { items: reads.map(r => [r.addr, Math.min(r.size, 256)]) });
+      reads.forEach((r, i) => { if (v.vals[i] === null) r.err = 'endereço não legível'; else r.text = Core.fmtTyped(ty, r.t, Core.hexToBytes(v.vals[i])); });
+    } catch (e) { for (const r of reads) r.err = 'não deu para ler: ' + e.message; }
+  }
+  rows.sort((a, b) => (b.param - a.param));
+  out.rows = rows;
+  try {
+    /* caminho até aqui: as entradas desta tarefa no anel do núcleo onde ela mais aparece */
+    const t = await rq('trail', {});
+    let best = [];
+    for (const core of t.cores || []) { const mine = trailItems(core).filter(x => x.task === s.h); if (mine.length > best.length) best = mine; }
+    out.path = best;
+  } catch (e) { out.path = null; }
+  renderCallStack();
+}
+function padTo(b, n) { const o = new Uint8Array(n); o.set(b.slice(0, n)); return o; }
+function localsHtml(s) {
+  if (!St.dbg || !St.dbg.lv.length) return '';
+  const L = St.locals.get(stopKey(s));
+  if (!L) { computeLocals(s); return '<div class="mut small">lendo as variáveis locais…</div>'; }
+  if (!L.rows) return '<div class="mut small">lendo as variáveis locais…</div>';
+  let h = L.path && L.path.length > 1 ? `<details class="small" style="margin-top:6px"><summary><b>Caminho até aqui</b> <span class="mut">(últimas linhas que esta tarefa executou)</span></summary>${pathHtml(L.path, 14)}</details>` : '';
+  h += `<div class="small" style="margin-top:6px"><b>Variáveis de ${esc(L.fn)}</b>${L.note ? ` <span class="mut">· ${esc(L.note)}</span>` : ''}</div>`;
+  if (!L.rows.length) return h + '<div class="mut small">nenhuma neste ponto</div>';
+  h += '<table class="small" style="margin-top:2px">';
+  for (const r of L.rows) {
+    const v = r.text !== null ? `<span class="mono">${esc(r.text)}</span>` : `<span class="mut">${esc(r.err || '?')}</span>`;
+    h += `<tr><td class="mono"><b>${esc(r.name)}</b>${r.param ? ' <span class="pill">parâmetro</span>' : ''}</td><td class="mut mono">${esc(Core.typeName(St.dbg.ty, r.t))}</td><td>${v}</td></tr>`;
+  }
+  return h + '</table>';
+}
+/* ---- caminho: últimos blocos executados (trios endereço, tarefa, repetições) ---- */
+function trailItems(flat) {
+  const out = [];
+  for (let i = 0; i + 2 < (flat || []).length; i += 3) {
+    const site = flat[i], loc = siteLoc(site);
+    out.push({ site, task: flat[i + 1], n: flat[i + 2], k: loc ? loc.f + ':' + loc.l : 'a' + site, loc });
+  }
+  return out;
+}
+/* junta repetições seguidas da mesma linha e laços de 2 a 6 linhas que se repetem 3+ vezes */
+function compressPath(items) {
+  const flat = [];
+  for (const it of items) {
+    const last = flat[flat.length - 1];
+    if (last && last.k === it.k && last.task === it.task) last.n += it.n; else flat.push(Object.assign({}, it));
+  }
+  const same = (a, b) => a.k === b.k && a.task === b.task;
+  const out = [];
+  for (let i = 0; i < flat.length;) {
+    let best = null;
+    for (let p = 2; p <= 6; p++) {
+      let reps = 1;
+      while (i + (reps + 1) * p <= flat.length && flat.slice(i + reps * p, i + (reps + 1) * p).every((x, j) => same(x, flat[i + j]))) reps++;
+      if (reps >= 3 && (!best || reps * p > best.reps * best.p)) best = { p, reps };
+    }
+    if (best) { out.push({ loop: flat.slice(i, i + best.p), reps: best.reps }); i += best.p * best.reps; }
+    else out.push(flat[i++]);
+  }
+  return out;
+}
+function pathEntry(it, nameOf) {
+  const where = it.loc ? `<a href="#" class="loc" data-goto="${it.loc.f}:${it.loc.l}">${esc(baseName(St.dbg.files[it.loc.f]))}:${it.loc.l}</a>` : hex8(it.site);
+  return `${nameOf ? '<span class="mut">' + esc(nameOf(it.task)) + '</span> ' : ''}${esc(siteFn(it.site))} ${where}${it.n > 1 ? ` <span class="mut">×${it.n.toLocaleString('pt-BR')}</span>` : ''}`;
+}
+/* lista HTML das últimas max entradas; nameOf(tarefa) mostra a tarefa de cada uma */
+function pathHtml(items, max, nameOf) {
+  const c = compressPath(items), shown = c.slice(-max);
+  let h = (c.length > shown.length ? `<div class="mut">… ${c.length - shown.length} antes</div>` : '') + '<ol class="path">';
+  shown.forEach((e, i) => {
+    const cls = i === shown.length - 1 ? ' class="last"' : '';
+    h += e.loop ? `<li${cls}>↻ ${e.reps}× <span class="mut">(laço)</span>: ${e.loop.map(x => pathEntry(x, nameOf)).join(' → ')}</li>` : `<li${cls}>${pathEntry(e, nameOf)}</li>`;
+  });
+  return h + '</ol>';
+}
+const NOISE = /^(__cyg_profile_func_enter|__sanitizer_cov_trace_pc|webdbg_trace_pc_slow|pause_here|capture_backtrace|capture_regs|esp_backtrace_get_start|fbp_enabled)$/;
 /* "funcao arquivo:linha" de onde a tarefa parou */
 function stopWhere(s) {
   const loc = siteLoc(s.fn), name = siteFn(s.fn);
@@ -1030,7 +1490,7 @@ function renderStops() {
   let h = '';
   for (const s of St.stops) {
     const caller = s.caller ? ` <span class="mut">· chamada por</span> ${symHtml(s.caller, true)}` : '';
-    h += `<div class="alert">⏸ Tarefa <b>${esc(s.task)}</b> ${s.step ? 'chegou em' : 'parada em'} ${stopWhere(s)}${caller} ${stepButtons(s)}</div>`;
+    h += `<div class="alert">⏸ Tarefa <b>${esc(s.task)}</b> ${STOP_TXT[s.step] || 'chegou em'} ${stopWhere(s)}${caller} ${stepButtons(s)}</div>`;
   }
   for (const t of St.steps) {
     const slow = t.ms > 1500 ? ` <span class="mut">· há ${fmtMs(t.ms)} sem chegar: a tarefa está esperando algo, ou saiu do código do projeto</span>` : '';
@@ -1046,7 +1506,8 @@ function renderStops() {
   if (fresh && $('autostop').checked) goToStop(fresh);
 }
 /* passo a passo: os mesmos atalhos do VS Code */
-const STEP_TXT = { 1: 'entrando na próxima linha', 2: 'indo para a próxima linha', 3: 'saindo da função' };
+const STEP_TXT = { 1: 'entrando na próxima linha', 2: 'indo para a próxima linha', 3: 'saindo da função', 4: 'pausando (para quando passar pelo código do projeto)', 5: 'executando até a linha escolhida' };
+const STOP_TXT = { 0: 'parada em', 4: 'pausada em' };
 function stepButtons(s) {
   const go = `<button class="b pri sgo" data-i="${s.i}" title="Continuar (F5)">▶ Continuar</button>`;
   if (!s.canstep) return go;
@@ -1068,6 +1529,37 @@ document.addEventListener('keydown', e => {
   if (m === 0) rq('fgo', { i: s.i }).then(pollPoints, err => alert(err.message));
   else if (s.canstep) stepStop(s.i, m);
 });
+/* "Executar até aqui": a tarefa parada anda até chegar num dos endereços da linha */
+async function runTo(s, k) {
+  St.curStop = s.i;
+  try { await rq('fstep', { i: s.i, mode: 5, to: (St.dbg.lineSites.get(k) || []).slice(0, 8) }); } catch (err) { return alert(err.message); }
+  setTimeout(pollPoints, 80);
+}
+function closeMenu() { const m = $('cmenu'); if (m) m.remove(); }
+document.addEventListener('click', closeMenu);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
+/* menu do botão direito numa linha do código (no celular: segurar o dedo na linha) */
+function lineMenu(e, ln) {
+  const k = ln.firstChild.dataset.k, items = [];
+  const s = St.stops.find(x => x.i === St.curStop) || St.stops[0];
+  if (k && s && s.canstep) items.push([`▶ Executar até aqui <span class="mut">(tarefa ${esc(s.task)})</span>`, () => runTo(s, k)]);
+  if (k) items.push([St.fbp.has(k) ? '○ Tirar o ponto de parada' : '● Pôr ponto de parada', () => toggleFbp(k)]);
+  if (k && St.lp.has(k)) items.push(['◉ Editar o ponto de log…', () => editLp(k)], ['Tirar o ponto de log', () => removeLp(k)]);
+  else if (k) items.push(['◉ Ponto de log aqui… <span class="mut">(registra sem parar)</span>', () => editLp(k)]);
+  if (!items.length) return;   /* linha sem ○: fica o menu do navegador */
+  e.preventDefault(); closeMenu();
+  const m = document.createElement('div');
+  m.id = 'cmenu'; m.className = 'cmenu';
+  for (const [h, fn] of items) {
+    const b = document.createElement('button');
+    b.innerHTML = h;
+    b.onclick = ev => { ev.stopPropagation(); closeMenu(); fn(); };
+    m.appendChild(b);
+  }
+  m.style.left = Math.min(e.pageX, window.scrollX + document.documentElement.clientWidth - 250) + 'px';
+  m.style.top = e.pageY + 'px';
+  document.body.appendChild(m);
+}
 function goToStop(x) {
   if (x.s) {
     const loc = siteLoc(x.s.fn) || (St.dbg && St.dbg.fe.get(x.s.fn));
@@ -1085,7 +1577,7 @@ function renderCallStack() {
   let h = '<h3>⏸ Tarefas paradas <span class="mut small" style="font-weight:normal">clique num nível da pilha para ver a linha</span></h3>';
   for (const s of St.stops) {
     h += `<div style="margin:8px 0"><b>${esc(s.task)}</b> ${stepButtons(s)}
-      <ol class="small" style="margin:4px 0 0">${stopFrames(s).map(f => `<li>${f}</li>`).join('')}</ol></div>`;
+      <ol class="small" style="margin:4px 0 0">${stopFrames(s).map(f => `<li>${f}</li>`).join('')}</ol>${localsHtml(s)}</div>`;
   }
   for (const p of pts) {
     const fi = fileIdxOf(p.path);
@@ -1116,6 +1608,7 @@ $('tpoints').onchange = async e => {
   if (e.target.classList.contains('pen')) { await rq('point', { p: +e.target.dataset.p, en: e.target.checked }).catch(err => alert(err.message)); pollPoints(); }
   if (e.target.classList.contains('fen')) { toggleFbp(e.target.dataset.k); renderPointsTable(); }
 };
+$('tpoints').addEventListener('click', e => { if (e.target.classList.contains('lpdel')) removeLp(e.target.dataset.k); });
 $('tpoints').onclick = async e => { if (e.target.classList.contains('pgo')) { await rq('go', { p: +e.target.dataset.p }).catch(err => alert(err.message)); pollPoints(); } };
 /* qualquer "arquivo:linha" clicavel abre a aba Codigo nessa linha */
 document.addEventListener('click', e => {
@@ -1139,7 +1632,8 @@ function renderFileList() {
   const order = St.dbg.files.map((f, i) => i).filter(i => isSource(St.dbg.files[i]) || i === St.code.f)
     .sort((x, y) => St.dbg.files[x].localeCompare(St.dbg.files[y]));
   if (!order.length) { $('cfiles').innerHTML = '<div class="empty">O firmware não trouxe arquivos .c/.cpp.</div>'; return; }
-  $('cfiles').innerHTML = order.map(i => `<div data-f="${i}" class="${i === St.code.f ? 'act' : ''}" title="${esc(St.dbg.files[i])}">${count[i] ? `<span class="cnt">${count[i]}</span>` : ''}${esc(St.dbg.files[i])}</div>`).join('');
+  const cov = St.cov ? fileCoverage() : null;
+  $('cfiles').innerHTML = order.map(i => `<div data-f="${i}" class="${i === St.code.f ? 'act' : ''}" title="${esc(St.dbg.files[i])}">${count[i] ? `<span class="cnt">${count[i]}</span>` : ''}${esc(St.dbg.files[i])}${cov && cov[i] ? `<span class="covp" title="linhas com ○ que já executaram">${Math.round(100 * cov[i][0] / cov[i][1])}%</span>` : ''}</div>`).join('');
 }
 $('cfiles').onclick = e => { const d = e.target.closest('[data-f]'); if (d) openCode(+d.dataset.f); };
 function openCode(f, line) {
@@ -1155,7 +1649,7 @@ function openCode(f, line) {
   if (f < 0) { renderFileList(); return; }
   if (f !== St.code.f) renderCode(f);
   renderFileList();
-  const note = !St.info || St.info.fbp ? '' : '<span class="warn">Este firmware não tem os ganchos dos pontos de parada: os ○ não vão parar. Confira se o ambiente tem <span class="mono">lib_deps = webdbg</span> e compile de novo (limpo).</span>';
+  const note = !St.info || St.info.fbp || St.dbg.siteIsRet ? '' : '<span class="warn">Este firmware não tem os ganchos dos pontos de parada: os ○ não vão parar. Confira se o ambiente tem <span class="mono">lib_deps = webdbg</span> e compile de novo (limpo).</span>';
   $('cnote').innerHTML = note;
   if (line) {
     const el = St.code.rows[line - 1];
@@ -1196,7 +1690,7 @@ function updateCodeMarks() {
   if (f < 0 || !St.dbg) return;
   const rows = St.code.rows;
   for (const el of St.code.marked) {
-    el.classList.remove('bp', 'here'); el.removeAttribute('data-here'); el.removeAttribute('title');
+    el.classList.remove('bp', 'here', 'ran', 'notran'); el.removeAttribute('data-here'); el.removeAttribute('title'); el.children[1].removeAttribute('title');
     const g = el.firstChild; g.className = 'g'; g.textContent = ''; g.removeAttribute('title'); delete g.dataset.k; delete g.dataset.n; delete g.dataset.p;
     const ht = el.querySelector('.ht'); if (ht) ht.remove();
   }
@@ -1214,11 +1708,16 @@ function updateCodeMarks() {
   for (const k of St.dbg.lineSites.keys()) {
     if (!k.startsWith(pre)) continue;
     const el = rows[+k.slice(pre.length) - 1]; if (!el) continue;
-    const g = el.firstChild, on = St.fbp.has(k);
+    const g = el.firstChild, on = St.fbp.has(k), lp = St.lp.has(k);
     delete g.dataset.n;
-    g.className = 'g can'; g.textContent = on ? '●' : '○'; g.dataset.k = k;
-    g.title = `clique para ${on ? 'tirar' : 'pôr'} o ponto de parada (${St.dbg.lineSites.get(k).map(siteFn).filter((v, i, a) => a.indexOf(v) === i).join(', ')})`;
+    g.className = 'g can' + (lp && !on ? ' lp' : ''); g.textContent = on ? '●' : lp ? '◉' : '○'; g.dataset.k = k;
+    g.title = `${lp ? 'ponto de log' + (St.lp.get(k).length ? ' (' + St.lp.get(k).join(', ') + ')' : '') + ' · ' : ''}clique para ${on ? 'tirar' : 'pôr'} o ponto de parada (${St.dbg.lineSites.get(k).map(siteFn).filter((v, i, a) => a.indexOf(v) === i).join(', ')})`;
     if (on) el.classList.add('bp');
+    if (St.cov) {
+      const c = lineCount(k);
+      el.classList.add(c ? 'ran' : 'notran');
+      el.children[1].title = c ? `executou ${c.toLocaleString('pt-BR')} vez(es) desde que ligou a contagem${St.covFull ? ' (tabela cheia: contagem incompleta)' : ''}` : 'ainda não executou desde que ligou a contagem';
+    }
     marked.push(el);
   }
   for (const p of St.points) {
@@ -1246,6 +1745,69 @@ function updateCodeMarks() {
   }
   St.code.marked = marked;
 }
+/* ---- valor da variável ao passar o mouse no código ---- */
+let hoverT = 0;
+const vtip = document.createElement('div');
+vtip.className = 'vtip'; vtip.hidden = true;
+document.body.appendChild(vtip);
+function hideTip() { clearTimeout(hoverT); vtip.hidden = true; }
+/* palavra (identificador) sob o mouse, fora de comentário, texto e palavra-chave */
+function wordAt(x, y) {
+  let node, off;
+  if (document.caretRangeFromPoint) { const r = document.caretRangeFromPoint(x, y); if (!r) return null; node = r.startContainer; off = r.startOffset; }
+  else if (document.caretPositionFromPoint) { const p = document.caretPositionFromPoint(x, y); if (!p) return null; node = p.offsetNode; off = p.offset; }
+  if (!node || node.nodeType !== 3) return null;
+  const par = node.parentElement;
+  if (!par || !par.closest('#cview .tx') || par.closest('.tk-c,.tk-s,.tk-p,.tk-k,.tk-n')) return null;
+  const t = node.textContent;
+  let a = off, b = off;
+  while (a > 0 && /\w/.test(t[a - 1])) a--;
+  while (b < t.length && /\w/.test(t[b])) b++;
+  const w = t.slice(a, b);
+  if (!/^[A-Za-z_]\w*$/.test(w)) return null;
+  if (t[a - 1] === '.' || t.slice(a - 2, a) === '->') return null;   /* membro de struct, não variável */
+  return { w, line: +par.closest('.ln').children[1].textContent };
+}
+/* variável com esse nome visível no arquivo: global do DWARF (o "static" do próprio arquivo primeiro) ou só do .elf */
+function globalNamed(name, f) {
+  const l = St.dbg && St.dbg.gvByName.get(name);
+  if (l && l.length) { const g = l.find(x => x.f === f) || l[0]; return { a: g.a, t: g.t, s: Core.typeSize(St.dbg.ty, g.t) }; }
+  const o = St.elf && St.elf.objs.find(x => x.n === name);
+  return o ? { a: o.a, t: -1, s: o.s } : null;
+}
+function fmtVar(v, bytes) {
+  return v.t >= 0 ? Core.fmtTyped(St.dbg.ty, v.t, bytes) : Core.decodeValue(bytes, Core.autoType(v.s)).text;
+}
+async function showHover(cx, cy, px, py) {
+  const h = St.dbg && wordAt(cx, cy);
+  const v = h && (localNamed(h.w, St.code.f, h.line) || globalNamed(h.w, St.code.f));
+  if (!v) return hideTip();
+  let val;
+  if (v.text !== undefined) val = v.text;   /* local já avaliado na parada */
+  else {
+    try { const r = await rq('read', { addr: v.a, len: Math.max(1, Math.min(v.s || 4, 256)) }); val = fmtVar(v, Core.hexToBytes(r.hex)); }
+    catch (e) { val = 'não deu para ler: ' + e.message; }
+  }
+  const tn = v.t >= 0 ? Core.typeName(St.dbg.ty, v.t) : v.s + ' bytes';
+  vtip.innerHTML = `<b>${esc(h.w)}</b> <span class="ty">${esc(tn)}${v.where ? ' · ' + esc(v.where) : ''}</span>\n${esc(val)}`;
+  vtip.style.left = Math.min(px + 14, window.scrollX + document.documentElement.clientWidth - 300) + 'px';
+  vtip.style.top = (py + 16) + 'px';
+  vtip.hidden = false;
+}
+/* local da tarefa parada com esse nome, se o arquivo aberto é o da parada (valor já lido) */
+function localNamed(name, f) {
+  for (const s of St.stops) {
+    const L = St.locals.get(stopKey(s)), loc = siteLoc(s.fn);
+    if (!L || !L.rows || !loc || loc.f !== f) continue;
+    const v = L.rows.find(r => r.name === name);
+    if (v) return { t: v.t, text: v.text, where: (v.param ? 'parâmetro' : 'local') + ' de ' + L.fn + ' (tarefa ' + s.task + ')' };
+  }
+  return null;
+}
+$('cview').addEventListener('mousemove', e => { clearTimeout(hoverT); hoverT = setTimeout(() => showHover(e.clientX, e.clientY, e.pageX, e.pageY), 300); });
+$('cview').addEventListener('mouseleave', hideTip);
+$('cview').addEventListener('scroll', hideTip);
+$('cview').oncontextmenu = e => { const ln = e.target.closest('.ln'); if (ln && St.dbg) lineMenu(e, ln); };
 $('cview').onclick = async e => {
   const ln = e.target.closest('.ln'); if (!ln) return;
   const g = ln.firstChild;
@@ -1264,6 +1826,7 @@ async function loadCrash() {
     if (!b.valid) $('bb').innerHTML = '<div class="empty">Sem dados: o último boot foi por energia ligada (ou a caixa-preta ainda não tinha nada).</div>';
     else {
       const names = new Map(b.names.map(([t, n]) => [t, n]));
+      St.bbNames = names;
       const nm = t => names.get(t) || hex8(t);
       let h = `<div>Motivo do reset: <b class="bad">${esc(b.reason_str)}</b> · estava ligado havia ~${fmtMs(b.uptime_ms)}</div>`;
       b.cores.forEach((c, i) => {
@@ -1280,6 +1843,14 @@ async function loadCrash() {
       $('bb').innerHTML = h;
     }
   } catch (e) { $('bb').textContent = 'erro: ' + e.message; }
+  try {
+    const t = await rq('trail', { last: true });
+    const nm = St.bbNames ? (h => St.bbNames.get(h) || hex8(h)) : taskName;
+    const cores = (t.cores || []).map(trailItems);
+    if (!St.dbg) $('trailbb').innerHTML = '<div class="empty">Precisa do código do firmware (ainda carregando).</div>';
+    else if (!cores.some(c => c.length)) $('trailbb').innerHTML = `<div class="empty">Nada guardado: o último boot foi por energia ligada${t.on ? '' : ', ou o caminho está desligado (WEBDBG_TRAIL=0)'}.</div>`;
+    else $('trailbb').innerHTML = cores.map((c, i) => c.length ? `<div style="margin-top:6px"><b>Núcleo ${i}</b>${pathHtml(c, 40, nm)}</div>` : '').join('');
+  } catch (e) { $('trailbb').textContent = 'erro: ' + e.message; }
   try {
     const c = await rq('coredump');
     if (!c.present) { $('cd').innerHTML = '<div class="empty">Nenhum core dump gravado.</div>'; return; }
@@ -1359,6 +1930,8 @@ loop(pollSamples, 200);
 loop(pollTasks, 1000);
 loop(pollWatches, 250);
 loop(pollPoints, 700);
+loop(pollLog, 500);
+loop(pollCov, 1500);
 setInterval(() => { if (St.tab === 'code') updateCodeMarks(); }, 1000);
 loop(async () => { if (St.tab === 'mem' && $('mauto').checked) await readMem(); }, 500);
 setInterval(() => { if (St.tab === 'where' && !$('freeze').checked) renderWhere(); }, 500);
