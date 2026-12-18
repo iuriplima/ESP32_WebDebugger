@@ -1,22 +1,19 @@
 /*
- * main.cpp: liga o depurador web e a demonstracao.
+ * main.cpp: demonstracao do depurador web.
  *
- * Para usar o depurador num projeto seu: copie lib/webdbg, chame webdbg_start() no setup()
- * e use DBG_TRACE() / DBG_POINT("nome") onde quiser acompanhar.
+ * O depurador nao precisa de nada aqui: "lib_deps = webdbg" no platformio.ini o liga sozinho.
+ * Os DBG_TRACE()/DBG_POINT() do demo.c sao opcionais (rastro e ponto de parada no meio de uma funcao).
  */
 #include <Arduino.h>
 #include "demo.h"
-#include "webdbg.h"
 
 void setup()
 {
     Serial.begin(115200);
-    webdbg_start();
     demo_start();
 }
 
 void loop()
 {
-    DBG_TRACE();
     delay(1000);
 }

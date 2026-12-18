@@ -2,9 +2,16 @@
  * (ex.: -DWEBDBG_AP_PASS=\"outrasenha\") em vez de editar este arquivo. */
 #pragma once
 
-/* Wi-Fi: 0 = ponto de acesso proprio (AP), 1 = conectar numa rede (STA), 2 = nao mexer no Wi-Fi */
+/* Wi-Fi: 0 = ponto de acesso proprio (AP), 1 = conectar numa rede (STA), 2 = usar o Wi-Fi do projeto,
+ * 3 = automatico: espera WEBDBG_AUTO_WAIT_MS; se o projeto ligar o Wi-Fi nesse tempo, usa o dele (modo 2),
+ *     senao cria o AP proprio (modo 0). */
 #ifndef WEBDBG_WIFI_MODE
-#define WEBDBG_WIFI_MODE 0
+#define WEBDBG_WIFI_MODE 3
+#endif
+
+/* Quanto o modo automatico espera o projeto ligar o Wi-Fi (o setup() costuma fazer isso logo no inicio) */
+#ifndef WEBDBG_AUTO_WAIT_MS
+#define WEBDBG_AUTO_WAIT_MS 5000
 #endif
 
 /* Nome do AP (o fim do MAC e acrescentado) e senha (8+ caracteres; vazio = rede aberta) */
@@ -23,14 +30,15 @@
 #define WEBDBG_STA_PASS ""
 #endif
 
-/* Porta do servidor do depurador (troque se o projeto ja tem servidor web na 80) */
+/* Porta do servidor do depurador. 0 = automatica: 80 com o AP proprio, 8080 com o Wi-Fi do projeto
+ * (a 80 costuma ser do servidor web do proprio projeto). */
 #ifndef WEBDBG_PORT
-#define WEBDBG_PORT 80
+#define WEBDBG_PORT 0
 #endif
 
 /* 1 = portal cativo: ao entrar na rede, o celular/PC abre a pagina sozinho (DNS responde tudo com o
- * IP do ESP32). Vale no modo AP; com WEBDBG_WIFI_MODE=2 use webdbg_captive_attach() no WebServer
- * da aplicacao. */
+ * IP do ESP32). Com o AP proprio, o depurador cuida de tudo; com o Wi-Fi do projeto, ele se pendura no
+ * WebServer do projeto (automatico quando ligado pelo lib_deps, ou webdbg_captive_attach()). */
 #ifndef WEBDBG_CAPTIVE
 #define WEBDBG_CAPTIVE 1
 #endif

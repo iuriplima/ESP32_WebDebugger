@@ -1,5 +1,5 @@
 /*
- * webdbg_wifi.cpp: sobe o Wi-Fi pela biblioteca WiFi do Arduino (AP proprio, STA ou nada) e o portal
+ * webdbg_wifi.cpp: Wi-Fi pela biblioteca WiFi do Arduino (AP proprio, STA ou o do projeto) e portal
  * cativo (DNS que responde tudo com o IP do ESP32, para o celular/PC abrir a pagina sozinho).
  */
 #include <DNSServer.h>
@@ -10,19 +10,30 @@
 #include "esp_log.h"
 #include "webdbg_priv.h"
 
-#if WEBDBG_WIFI_MODE == 0
-static const char *TAG = "webdbg";   /* so o modo AP usa */
-#endif
 static char s_desc[96] = "Wi-Fi ainda nao iniciado";
+static int s_mode = -1;
+static uint16_t s_port;
+
+extern "C" int webdbg_wifi_mode(void)
+{
+    return s_mode;
+}
+
+/* Antes de decidir, supoe o Wi-Fi do projeto (8080): o portal pendurado no WebServer do projeto pode
+ * redirecionar antes de o depurador terminar de subir. */
+extern "C" uint16_t webdbg_port(void)
+{
+    return s_port ? s_port : (WEBDBG_PORT ? WEBDBG_PORT : 8080);
+}
 
 /* ":8080" quando a porta nao e a 80 */
 static const char *port_sfx(void)
 {
     static char sfx[8];
-    if (WEBDBG_PORT == 80) {
+    if (webdbg_port() == 80) {
         return "";
     }
-    snprintf(sfx, sizeof(sfx), ":%d", WEBDBG_PORT);
+    snprintf(sfx, sizeof(sfx), ":%u", webdbg_port());
     return sfx;
 }
 
@@ -70,6 +81,9 @@ static WebServer *s_app_srv;
 void webdbg_captive_attach(WebServer &srv)
 {
 #if WEBDBG_CAPTIVE
+    if (s_app_srv == &srv) {
+        return;
+    }
     s_app_srv = &srv;
     for (const char *path : CAPTIVE_PATHS) {
         srv.on(path, HTTP_ANY, []() {
@@ -86,54 +100,80 @@ void webdbg_captive_attach(WebServer &srv)
 }
 
 /* ---- Wi-Fi ---------------------------------------------------------------------------------------- */
+extern "C" int webdbg_wifi_decide(uint32_t wait_ms)
+{
+    uint32_t t0 = millis();
+    do {
+        if (WiFi.getMode() != WIFI_OFF) {
+            /* o projeto ligou o Wi-Fi: espera o AP ou a conexao subirem (ate 10 s) */
+            uint32_t t1 = millis();
+            while (millis() - t1 < 10000) {
+                if (((WiFi.getMode() & WIFI_AP) && WiFi.softAPIP()[0]) || WiFi.status() == WL_CONNECTED) {
+                    break;
+                }
+                delay(100);
+            }
+            return 2;
+        }
+        if (wait_ms) {
+            delay(100);
+        }
+    } while (millis() - t0 < wait_ms);
+    return 0;
+}
+
 extern "C" const char *webdbg_wifi_desc(void)
 {
-#if WEBDBG_WIFI_MODE == 1
-    if (WiFi.status() == WL_CONNECTED) {
-        snprintf(s_desc, sizeof(s_desc), "STA %s, http://%s%s", WEBDBG_STA_SSID, WiFi.localIP().toString().c_str(),
-                 port_sfx());
-    } else {
-        snprintf(s_desc, sizeof(s_desc), "STA %s: conectando", WEBDBG_STA_SSID);
+    if (s_mode == 1) {
+        if (WiFi.status() == WL_CONNECTED) {
+            snprintf(s_desc, sizeof(s_desc), "STA %s, http://%s%s", WEBDBG_STA_SSID, WiFi.localIP().toString().c_str(),
+                     port_sfx());
+        } else {
+            snprintf(s_desc, sizeof(s_desc), "STA %s: conectando", WEBDBG_STA_SSID);
+        }
     }
-#endif
     return s_desc;
 }
 
-extern "C" esp_err_t webdbg_wifi_start(void)
+extern "C" esp_err_t webdbg_wifi_start(int mode)
 {
-#if WEBDBG_WIFI_MODE == 0
-    uint8_t mac[6] = {0};
-    WiFi.mode(WIFI_AP);
-    WiFi.softAPmacAddress(mac);
-    char ssid[33];
-    snprintf(ssid, sizeof(ssid), "%s-%02X%02X", WEBDBG_AP_SSID, mac[4], mac[5]);
-    const char *pass = WEBDBG_AP_PASS;
-    if (strlen(pass) < 8) {
-        ESP_LOGW(TAG, "senha do AP com menos de 8 caracteres: rede ABERTA");
-        pass = NULL;
-    }
-    if (!WiFi.softAP(ssid, pass, 1, 0, 4)) {
-        return ESP_FAIL;
-    }
+    s_mode = mode;
+    s_port = WEBDBG_PORT ? WEBDBG_PORT : (mode == 2 ? 8080 : 80);
+
+    if (mode == 0) {
+        uint8_t mac[6] = {0};
+        WiFi.mode(WIFI_AP);
+        WiFi.softAPmacAddress(mac);
+        char ssid[33];
+        snprintf(ssid, sizeof(ssid), "%s-%02X%02X", WEBDBG_AP_SSID, mac[4], mac[5]);
+        const char *pass = WEBDBG_AP_PASS;
+        if (strlen(pass) < 8) {
+            printf("[webdbg] senha do AP com menos de 8 caracteres: rede ABERTA\n");
+            pass = NULL;
+        }
+        if (!WiFi.softAP(ssid, pass, 1, 0, 4)) {
+            return ESP_FAIL;
+        }
 #if WEBDBG_CAPTIVE
-    captive_dns_start();   /* a parte HTTP do portal fica no webdbg_server.c (redireciona o que nao existe) */
+        captive_dns_start();   /* a parte HTTP do portal fica no webdbg_server.c (redireciona o que nao existe) */
 #endif
-    snprintf(s_desc, sizeof(s_desc), "AP %s, http://%s%s", ssid, WiFi.softAPIP().toString().c_str(), port_sfx());
-    /* printf e nao ESP_LOGI: o Arduino esconde os logs de nivel info */
-    printf("[webdbg] rede \"%s\" (senha \"%s\"): abra http://%s%s\n", ssid, pass ? pass : "",
-           WiFi.softAPIP().toString().c_str(), port_sfx());
-#elif WEBDBG_WIFI_MODE == 1
-    WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) {
-        printf("[webdbg] conectado: abra http://%s%s\n", WiFi.localIP().toString().c_str(), port_sfx());
-    }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
-    WiFi.mode(WIFI_STA);
-    WiFi.setAutoReconnect(true);
-    WiFi.begin(WEBDBG_STA_SSID, WEBDBG_STA_PASS);
-    printf("[webdbg] conectando em \"%s\"; o endereco aparece no monitor serial quando conectar\n", WEBDBG_STA_SSID);
-#else
-    /* o Wi-Fi e da aplicacao: o depurador so precisa da pilha de rede ja iniciada */
-    snprintf(s_desc, sizeof(s_desc), "Wi-Fi da aplicacao, porta %d", WEBDBG_PORT);
-    printf("[webdbg] usando o Wi-Fi da aplicacao: abra http://%s%s\n", webdbg_wifi_ip(), port_sfx());
-#endif
+        snprintf(s_desc, sizeof(s_desc), "AP %s, http://%s%s", ssid, WiFi.softAPIP().toString().c_str(), port_sfx());
+        /* printf e nao ESP_LOGI: o Arduino esconde os logs de nivel info */
+        printf("[webdbg] rede \"%s\" (senha \"%s\"): abra http://%s%s\n", ssid, pass ? pass : "",
+               WiFi.softAPIP().toString().c_str(), port_sfx());
+    } else if (mode == 1) {
+        WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) {
+            printf("[webdbg] conectado: abra http://%s%s\n", WiFi.localIP().toString().c_str(), port_sfx());
+        }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
+        WiFi.mode(WIFI_STA);
+        WiFi.setAutoReconnect(true);
+        WiFi.begin(WEBDBG_STA_SSID, WEBDBG_STA_PASS);
+        snprintf(s_desc, sizeof(s_desc), "STA %s: conectando", WEBDBG_STA_SSID);
+        printf("[webdbg] conectando em \"%s\"; o endereco aparece aqui quando conectar\n", WEBDBG_STA_SSID);
+    } else {
+        /* o Wi-Fi e do projeto: o depurador so precisa da pilha de rede ja iniciada */
+        snprintf(s_desc, sizeof(s_desc), "Wi-Fi do projeto, http://%s%s", webdbg_wifi_ip(), port_sfx());
+        printf("[webdbg] usando o Wi-Fi do projeto: abra http://%s%s\n", webdbg_wifi_ip(), port_sfx());
+    }
     return ESP_OK;
 }

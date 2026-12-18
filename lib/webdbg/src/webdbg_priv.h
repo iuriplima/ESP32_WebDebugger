@@ -94,13 +94,22 @@ const webdbg_stop_t *webdbg_stops(void);
 void webdbg_stop_release(int idx);   /* -1 = todas */
 
 /* ---- webdbg_wifi.cpp ------------------------------------------------------------------------------ */
-esp_err_t webdbg_wifi_start(void);
+/* modo: 0 AP proprio, 1 STA, 2 Wi-Fi do projeto (ver WEBDBG_WIFI_MODE) */
+esp_err_t webdbg_wifi_start(int mode);
+/* Espera ate wait_ms o projeto ligar o Wi-Fi; se ligou, espera a rede subir e devolve 2, senao 0. */
+int webdbg_wifi_decide(uint32_t wait_ms);
+int webdbg_wifi_mode(void);          /* modo em uso (-1 = ainda nao iniciado) */
+uint16_t webdbg_port(void);          /* porta do servidor do depurador */
 const char *webdbg_wifi_desc(void);
 /* IP do ESP32 na rede em que a pagina e acessada (AP se houver, senao o da estacao) */
 const char *webdbg_wifi_ip(void);
 
 /* ---- webdbg_server.c ------------------------------------------------------------------------------ */
 esp_err_t webdbg_server_start(void);
+
+/* ---- webdbg.c ------------------------------------------------------------------------------------- */
+/* Partida automatica (WEBDBG_AUTO): cria a tarefa que espera o Wi-Fi e sobe o depurador. */
+void webdbg_autostart(void);
 
 #ifdef __cplusplus
 }

@@ -807,7 +807,7 @@ static esp_err_t symbols_handler(httpd_req_t *req)
     return err;
 }
 
-#if WEBDBG_CAPTIVE && WEBDBG_WIFI_MODE == 0 && WEBDBG_PORT == 80
+#if WEBDBG_CAPTIVE
 /* Portal cativo: qualquer endereco que nao existe (os testes de conexao do celular/PC) vai para a pagina */
 static esp_err_t captive_404(httpd_req_t *req, httpd_err_code_t code)
 {
@@ -822,8 +822,8 @@ static esp_err_t captive_404(httpd_req_t *req, httpd_err_code_t code)
 esp_err_t webdbg_server_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.server_port = WEBDBG_PORT;
-    cfg.ctrl_port = 32768 + (WEBDBG_PORT % 1000);   /* porta interna; nao pode repetir entre servidores */
+    cfg.server_port = webdbg_port();
+    cfg.ctrl_port = 32768 + (webdbg_port() % 1000);   /* porta interna; nao pode repetir entre servidores */
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
     cfg.max_open_sockets = 4;
@@ -842,8 +842,11 @@ esp_err_t webdbg_server_start(void)
     httpd_register_uri_handler(s_srv, &u_cd);
     static const httpd_uri_t u_sym = {.uri = "/symbols.json", .method = HTTP_GET, .handler = symbols_handler};
     httpd_register_uri_handler(s_srv, &u_sym);
-#if WEBDBG_CAPTIVE && WEBDBG_WIFI_MODE == 0 && WEBDBG_PORT == 80
-    httpd_register_err_handler(s_srv, HTTPD_404_NOT_FOUND, captive_404);
+#if WEBDBG_CAPTIVE
+    /* com o AP proprio na porta 80, o teste de conexao do celular/PC chega aqui: redireciona */
+    if (webdbg_wifi_mode() == 0 && webdbg_port() == 80) {
+        httpd_register_err_handler(s_srv, HTTPD_404_NOT_FOUND, captive_404);
+    }
 #endif
     return ESP_OK;
 }

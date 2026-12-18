@@ -1,9 +1,7 @@
-# Post-script do PlatformIO: acrescenta ao firmware.bin o que a pagina do depurador precisa para mostrar
-# nomes e codigo sem carregar o .elf:
+# Acrescenta ao firmware.bin o que a pagina do depurador precisa para mostrar nomes e codigo sem
+# carregar o .elf (chamado pelo extra_script.py da biblioteca depois de gerar o .bin):
 #   - funcoes e variaveis (tabela de simbolos do .elf);
 #   - os arquivos-fonte do projeto e o mapa endereco -> arquivo:linha (tabela de linhas do DWARF).
-#
-#   extra_scripts = post:scripts/webdbg_symbols.py
 #
 # Os dados vao DEPOIS do fim da imagem (o bootloader le so ate o fim descrito no cabecalho e ignora o
 # resto), entao o .elf e os enderecos nao mudam. Formato: "WDBGSYM1" + tamanho (u32) + crc32 (u32) +
@@ -13,7 +11,7 @@
 #    "files":[caminho relativo ao projeto], "src":[texto de cada arquivo],
 #    "rows":[end,arquivo,linha, ...]}   (arquivo -1 = fora do projeto, -2 = fim de sequencia)
 #
-# Teste fora do PlatformIO:  python scripts/webdbg_symbols.py <firmware.elf> <pasta do projeto>
+# Teste fora do PlatformIO:  python webdbg_symbols.py <firmware.elf> <pasta do projeto>
 import gzip
 import hashlib
 import json
@@ -383,21 +381,12 @@ def append_symbols(bin_path, elf_path, project_dir):
           % (len(doc["f"]), len(doc["o"]), len(doc["files"]), len(doc["rows"]) // 3, len(gz) + 16))
 
 
-try:
-    Import("env")  # noqa: F821  (injetado pelo PlatformIO)
-
-    def _post(source, target, env):
-        bin_path = str(target[0])
-        append_symbols(bin_path, os.path.splitext(bin_path)[0] + ".elf", env.subst("$PROJECT_DIR"))
-
-    env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", _post)  # noqa: F821
-except NameError:
-    if __name__ == "__main__" and len(sys.argv) == 3:
-        doc = build_doc(open(sys.argv[1], "rb").read(), sys.argv[2])
-        print("funcoes:", len(doc["f"]), "variaveis:", len(doc["o"]), "linhas:", len(doc["rows"]) // 3)
-        fe = [doc["fe"][i:i + 4] for i in range(0, len(doc["fe"]), 4)]
-        print("funcoes do projeto:", len(fe), "| com gancho (aceitam ponto de parada):", sum(x[3] for x in fe))
-        for f, s in zip(doc["files"], doc["src"]):
-            print("  %-50s %6d bytes" % (f, len(s)))
-        gz = gzip.compress(json.dumps(doc, separators=(",", ":")).encode(), 9)
-        print("compactado: %d bytes" % len(gz))
+if __name__ == "__main__" and len(sys.argv) == 3:
+    doc = build_doc(open(sys.argv[1], "rb").read(), sys.argv[2])
+    print("funcoes:", len(doc["f"]), "variaveis:", len(doc["o"]), "linhas:", len(doc["rows"]) // 3)
+    fe = [doc["fe"][i:i + 4] for i in range(0, len(doc["fe"]), 4)]
+    print("funcoes do projeto:", len(fe), "| com gancho (aceitam ponto de parada):", sum(x[3] for x in fe))
+    for f, s in zip(doc["files"], doc["src"]):
+        print("  %-50s %6d bytes" % (f, len(s)))
+    gz = gzip.compress(json.dumps(doc, separators=(",", ":")).encode(), 9)
+    print("compactado: %d bytes" % len(gz))

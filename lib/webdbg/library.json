@@ -1,0 +1,12 @@
+{
+  "name": "webdbg",
+  "version": "0.4.0",
+  "description": "Depurador web que roda no proprio ESP32 (Arduino): tarefas, onde cada nucleo esta, variaveis ao vivo, codigo com pontos de parada, caixa-preta e core dump numa pagina. Liga com 'lib_deps = webdbg' no platformio.ini; comentar a linha desliga.",
+  "keywords": "debug, debugger, esp32, freertos, web",
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "build": {
+    "extraScript": "extra_script.py",
+    "libArchive": false
+  }
+}

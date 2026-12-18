@@ -176,6 +176,11 @@ static void blackbox_reset(void)
 
 void webdbg_sampler_start(void)
 {
+    static bool started;
+    if (started) {
+        return;
+    }
+    started = true;
     blackbox_load_previous();
     blackbox_reset();
     for (int c = 0; c < WEBDBG_CORES; c++) {

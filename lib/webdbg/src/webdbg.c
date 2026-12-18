@@ -59,7 +59,7 @@ static void blackbox_task(void *arg)
     }
 }
 
-esp_err_t webdbg_start(void)
+static esp_err_t start_mode(int mode)
 {
     static bool started;
     if (started) {
@@ -69,7 +69,7 @@ esp_err_t webdbg_start(void)
 
     webdbg_sampler_start();
 
-    esp_err_t err = webdbg_wifi_start();
+    esp_err_t err = webdbg_wifi_start(mode);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Wi-Fi: %s", esp_err_to_name(err));
         return err;
@@ -84,3 +84,37 @@ esp_err_t webdbg_start(void)
     printf("[webdbg] depurador web pronto: %s\n", webdbg_wifi_desc());
     return ESP_OK;
 }
+
+/* Chamada a mao (sem o lib_deps): no modo automatico decide na hora pelo estado do Wi-Fi. */
+esp_err_t webdbg_start(void)
+{
+#if WEBDBG_WIFI_MODE == 3
+    return start_mode(webdbg_wifi_decide(0));
+#else
+    return start_mode(WEBDBG_WIFI_MODE);
+#endif
+}
+
+#if WEBDBG_AUTO
+/* Partida automatica: roda logo depois do initArduino(), em paralelo com o setup() do projeto. */
+static void auto_task(void *arg)
+{
+    webdbg_sampler_start();   /* ja amostra (e alimenta a caixa-preta) enquanto espera o Wi-Fi */
+#if WEBDBG_WIFI_MODE == 3
+    int mode = webdbg_wifi_decide(WEBDBG_AUTO_WAIT_MS);
+#else
+    int mode = WEBDBG_WIFI_MODE;
+    if (mode == 2) {
+        webdbg_wifi_decide(WEBDBG_AUTO_WAIT_MS);   /* espera o projeto ligar o Wi-Fi */
+    }
+#endif
+    start_mode(mode);
+    vTaskDelete(NULL);
+}
+
+void webdbg_autostart(void)
+{
+    xTaskCreatePinnedToCore(auto_task, "webdbg_auto", 4096, NULL, 2, NULL,
+                            WEBDBG_CORES > 1 ? WEBDBG_SERVER_CORE : 0);
+}
+#endif
