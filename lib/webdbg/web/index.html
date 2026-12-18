@@ -57,6 +57,7 @@ canvas.spark{vertical-align:middle}
     <span id="hrst" class="small"></span>
     <span id="helf" class="small"></span>
     <label class="b small" title="Arquivo .pio/build/&lt;env&gt;/firmware.elf do mesmo build gravado no chip">Carregar .elf<input id="elfin" type="file" accept=".elf" hidden></label>
+    <a id="happ" class="b small" hidden style="text-decoration:none;color:inherit" title="Página da aplicação, na porta 80">Página da aplicação</a>
     <button class="b small dan" id="brst" title="Reinicia o ESP32">Reiniciar ESP32</button>
   </div>
   <nav id="tabs">
@@ -459,8 +460,33 @@ async function pollInfo() {
   const r = i.reset;
   $('hrst').innerHTML = (r === 1 || r === 0) ? '' : `<span class="pill bad" title="motivo do último reset">reset: ${esc(i.reset_str)}</span>`;
   $('heap').innerHTML = `Livre: <b>${(i.heap_free / 1024).toFixed(1)} kB</b> · mínimo desde o boot: ${(i.heap_min / 1024).toFixed(1)} kB · maior bloco: ${(i.heap_largest / 1024).toFixed(1)} kB`;
-  if (!St.sym) tryCachedSymbols();
+  /* simbolos: primeiro os embutidos no firmware; troca sozinho quando o firmware muda (outro SHA) */
+  const stale = St.symEmbedded && validSha(i.elf_sha256) && i.elf_sha256 !== St.elfSha;
+  if ((!St.sym || stale) && St.symTriedFor !== devKey()) {
+    St.symTriedFor = devKey();
+    if (!(await loadEmbeddedSymbols()) && !St.sym) tryCachedSymbols();
+  }
+  /* depurador em outra porta (ex.: 8080): link para a pagina da aplicacao, na 80 */
+  const happ = $('happ');
+  if (host === location.host && location.port && location.port !== '80') { happ.href = `http://${location.hostname}/`; happ.hidden = false; }
   renderElfState();
+}
+async function loadEmbeddedSymbols() {
+  try {
+    const r = await fetch((host === location.host ? '' : 'http://' + host) + '/symbols.json', { cache: 'no-store' });
+    if (!r.ok) return false;
+    const d = await r.json();
+    const byName = (x, y) => x.n < y.n ? -1 : x.n > y.n ? 1 : 0;
+    const elf = {
+      arch: d.arch, app: null,
+      funcs: d.f.map(([n, a, s]) => ({ n: Core.demangle(n), a, s })).sort((x, y) => x.a - y.a),
+      objs: d.o.map(([n, a, s, l, sec]) => ({ n: Core.demangle(n), a, s, l, sec })).sort(byName)
+    };
+    useElf(elf, d.sha);
+    St.symEmbedded = true;
+    renderElfState();
+    return true;
+  } catch (e) { return false; }
 }
 
 /* ---------------------------------------------------------------- .elf */
@@ -484,7 +510,8 @@ function renderElfState() {
   else {
     const cnt = ` <span class="mut">(${St.elf.funcs.length} funções, ${St.elf.objs.length} variáveis)</span>`;
     const m = elfMatches(St.elf, St.elfSha);
-    if (m === true) h = '<span class="ok">.elf confere com o firmware</span>' + cnt;
+    if (St.symEmbedded && m !== false) h = '<span class="ok">nomes do próprio firmware</span>' + cnt;
+    else if (m === true) h = '<span class="ok">.elf confere com o firmware</span>' + cnt;
     else if (m === false) h = '<span class="bad">.elf de OUTRO build (data/versão diferente do gravado): nomes podem estar errados</span>';
     else h = '<span class="ok">.elf carregado</span> <span class="warn">(não deu para conferir)</span>' + cnt;
   }
@@ -516,6 +543,7 @@ $('elfin').onchange = async e => {
     const buf = await f.arrayBuffer();
     const elf = Core.parseElf(buf);
     const sha = Core.sha256hex(new Uint8Array(buf));
+    St.symEmbedded = false;
     useElf(elf, sha);
     /* guarda os simbolos no navegador para nao precisar carregar de novo enquanto o firmware for o mesmo */
     if (elfMatches(elf, sha) === true && !LS.set('webdbg.elf.' + devKey(), { elf, sha })) console.warn('símbolos grandes demais para guardar no navegador');

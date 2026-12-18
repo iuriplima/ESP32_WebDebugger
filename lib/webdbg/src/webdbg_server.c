@@ -20,6 +20,8 @@
 #include "esp_http_server.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "esp_partition.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -34,7 +36,6 @@
 #define webdbg_app_desc() esp_app_get_description()
 #define webdbg_app_sha(d, n) esp_app_get_elf_sha256(d, n)
 #else
-#include "esp_ota_ops.h"
 #include "soc/soc_memory_types.h"
 #define webdbg_app_desc() esp_ota_get_app_description()
 #define webdbg_app_sha(d, n) esp_ota_get_app_elf_sha256(d, n)
@@ -683,6 +684,88 @@ static esp_err_t coredump_handler(httpd_req_t *req)
     return err;
 }
 
+/* Simbolos acrescentados ao firmware.bin pelo scripts/webdbg_symbols.py, logo depois do fim da imagem.
+ * O fim da imagem sai do cabecalho: segmentos, checksum (alinhado a 16) e o SHA opcional. */
+static bool symbols_find(const esp_partition_t **part, uint32_t *off, uint32_t *len)
+{
+    const esp_partition_t *p = esp_ota_get_running_partition();
+    uint8_t h[24];
+    if (!p || esp_partition_read(p, 0, h, sizeof(h)) != ESP_OK || h[0] != 0xE9) {
+        return false;
+    }
+    uint32_t pos = sizeof(h);
+    for (int i = 0; i < h[1]; i++) {
+        uint32_t seg[2];   /* endereco de carga, tamanho */
+        if (esp_partition_read(p, pos, seg, sizeof(seg)) != ESP_OK) {
+            return false;
+        }
+        pos += sizeof(seg) + seg[1];
+        if (pos > p->size) {
+            return false;
+        }
+    }
+    pos = (pos + 1 + 15) & ~15u;
+    if (h[23]) {
+        pos += 32;
+    }
+    uint8_t m[16];
+    if (pos + sizeof(m) > p->size || esp_partition_read(p, pos, m, sizeof(m)) != ESP_OK ||
+        memcmp(m, "WDBGSYM1", 8) != 0) {
+        return false;
+    }
+    uint32_t n;
+    memcpy(&n, m + 8, 4);
+    if (n == 0 || pos + sizeof(m) + n > p->size) {
+        return false;
+    }
+    *part = p;
+    *off = pos + sizeof(m);
+    *len = n;
+    return true;
+}
+
+static esp_err_t symbols_handler(httpd_req_t *req)
+{
+    const esp_partition_t *p;
+    uint32_t off, len;
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    if (!symbols_find(&p, &off, &len)) {
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "firmware sem simbolos (scripts/webdbg_symbols.py)");
+        return ESP_OK;
+    }
+    uint8_t *buf = malloc(2048);
+    if (!buf) {
+        return ESP_ERR_NO_MEM;
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");   /* o navegador descompacta sozinho */
+    esp_err_t err = ESP_OK;
+    for (uint32_t i = 0; i < len && err == ESP_OK; i += 2048) {
+        uint32_t n = len - i < 2048 ? len - i : 2048;
+        err = esp_partition_read(p, off + i, buf, n);
+        if (err == ESP_OK) {
+            err = httpd_resp_send_chunk(req, (const char *)buf, n);
+        }
+    }
+    free(buf);
+    if (err == ESP_OK) {
+        err = httpd_resp_send_chunk(req, NULL, 0);
+    }
+    return err;
+}
+
+#if WEBDBG_CAPTIVE && WEBDBG_WIFI_MODE == 0 && WEBDBG_PORT == 80
+/* Portal cativo: qualquer endereco que nao existe (os testes de conexao do celular/PC) vai para a pagina */
+static esp_err_t captive_404(httpd_req_t *req, httpd_err_code_t code)
+{
+    char url[32];
+    snprintf(url, sizeof(url), "http://%s/", webdbg_wifi_ip());
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", url);
+    return httpd_resp_send(req, NULL, 0);
+}
+#endif
+
 esp_err_t webdbg_server_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -704,5 +787,10 @@ esp_err_t webdbg_server_start(void)
     httpd_register_uri_handler(s_srv, &u_index);
     httpd_register_uri_handler(s_srv, &u_ws);
     httpd_register_uri_handler(s_srv, &u_cd);
+    static const httpd_uri_t u_sym = {.uri = "/symbols.json", .method = HTTP_GET, .handler = symbols_handler};
+    httpd_register_uri_handler(s_srv, &u_sym);
+#if WEBDBG_CAPTIVE && WEBDBG_WIFI_MODE == 0 && WEBDBG_PORT == 80
+    httpd_register_err_handler(s_srv, HTTPD_404_NOT_FOUND, captive_404);
+#endif
     return ESP_OK;
 }

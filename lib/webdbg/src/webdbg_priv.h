@@ -75,6 +75,8 @@ webdbg_point_t *webdbg_point_find(uint32_t id);
 /* ---- webdbg_wifi.cpp ------------------------------------------------------------------------------ */
 esp_err_t webdbg_wifi_start(void);
 const char *webdbg_wifi_desc(void);
+/* IP do ESP32 na rede em que a pagina e acessada (AP se houver, senao o da estacao) */
+const char *webdbg_wifi_ip(void);
 
 /* ---- webdbg_server.c ------------------------------------------------------------------------------ */
 esp_err_t webdbg_server_start(void);

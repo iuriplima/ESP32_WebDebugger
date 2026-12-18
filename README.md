@@ -18,12 +18,14 @@ pio run -e esp32dev -t upload
 pio device monitor -e esp32dev
 ```
 
-No monitor aparece `[webdbg] rede "ESP-DEBUG-xxxx" (senha "debug1234"): abra http://192.168.4.1`.
-Conecte o celular ou o PC nessa rede e abra o endereço.
+Depois é só **conectar o celular ou o PC na rede `ESP-DEBUG-xxxx`** (senha `debug1234`): a página
+abre sozinha (portal cativo), já com os nomes de funções e variáveis. Se o sistema não abrir,
+entre em `http://192.168.4.1`; o endereço também aparece no monitor serial.
 
-Depois, clique em **Carregar .elf** e escolha `.pio/build/<env>/firmware.elf`. Sem ele a página
-mostra só endereços; com ele mostra nomes de funções e variáveis. A página confere se o `.elf` é do
-mesmo build gravado (pelo SHA-256) e guarda os símbolos no navegador até o firmware mudar.
+Os nomes vêm do próprio firmware: o `scripts/webdbg_symbols.py` acrescenta ao `firmware.bin`, depois
+do fim da imagem, a tabela de símbolos do `.elf` compactada (uns 80 kB). O bootloader ignora esses
+bytes, então o firmware e os endereços não mudam. Num firmware compilado sem esse script, o botão
+**Carregar .elf** faz o mesmo à mão (`.pio/build/<env>/firmware.elf`).
 
 ## O que a página mostra
 
@@ -49,8 +51,13 @@ A demo (`src/demo.c`) tem três tarefas mexendo em variáveis (`g_contador`, `g_
 
 ## Usar no seu projeto
 
-1. Copie a pasta `lib/webdbg` e o `scripts/embed_web.py`, e acrescente no `platformio.ini`:
-   `extra_scripts = pre:scripts/embed_web.py`
+1. Copie a pasta `lib/webdbg` e os scripts `embed_web.py` e `webdbg_symbols.py`, e acrescente no
+   `platformio.ini`:
+   ```ini
+   extra_scripts =
+       pre:scripts/embed_web.py
+       post:scripts/webdbg_symbols.py
+   ```
 2. No `setup()`: `webdbg_start();`
 3. Onde quiser acompanhar:
    - `DBG_TRACE();` registra "arquivo:linha" como o último ponto por onde a tarefa passou;
@@ -70,7 +77,11 @@ build_flags =
 
 **Projeto que já tem Wi-Fi e servidor web:** use `-DWEBDBG_WIFI_MODE=2 -DWEBDBG_PORT=8080`. O
 depurador aproveita a rede da aplicação e atende em `http://<ip-do-esp>:8080`, sem disputar a
-porta 80. Nesse modo, chame `webdbg_start()` **depois** que a aplicação ligar o Wi-Fi.
+porta 80. Nesse modo, chame `webdbg_start()` **depois** que a aplicação ligar o Wi-Fi. Para a
+página abrir sozinha ao entrar na rede, chame também `webdbg_captive_attach(servidor)` com o
+`WebServer` da aplicação: ele registra nesse servidor as rotas que os celulares e PCs usam para
+testar a conexão (redirecionando para o depurador) e liga o DNS do portal. As outras rotas da
+aplicação continuam funcionando, e a página do depurador ganha um link para a da aplicação.
 
 Para regenerar a página embutida sem o pre-script: `python scripts/embed_web.py`.
 

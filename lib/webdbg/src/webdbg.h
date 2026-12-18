@@ -56,4 +56,11 @@ void webdbg_point_hit(webdbg_point_t *pt);
 
 #ifdef __cplusplus
 }
+
+/* Para projeto que ja tem WebServer do Arduino na porta 80 (com WEBDBG_WIFI_MODE=2): ao entrar na
+ * rede, o celular/PC abre o depurador sozinho (portal cativo). Registra no servidor da aplicacao as
+ * rotas que os sistemas usam para testar a conexao e liga o DNS do portal. Chamar depois de
+ * webdbg_start(); a aplicacao precisa continuar chamando handleClient() desse servidor. */
+class WebServer;
+void webdbg_captive_attach(WebServer &srv);
 #endif

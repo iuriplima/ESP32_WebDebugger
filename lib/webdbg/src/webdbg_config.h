@@ -28,6 +28,13 @@
 #define WEBDBG_PORT 80
 #endif
 
+/* 1 = portal cativo: ao entrar na rede, o celular/PC abre a pagina sozinho (DNS responde tudo com o
+ * IP do ESP32). Vale no modo AP; com WEBDBG_WIFI_MODE=2 use webdbg_captive_attach() no WebServer
+ * da aplicacao. */
+#ifndef WEBDBG_CAPTIVE
+#define WEBDBG_CAPTIVE 1
+#endif
+
 /* 1 = a pagina pode alterar variaveis; 0 = so leitura */
 #ifndef WEBDBG_ALLOW_WRITE
 #define WEBDBG_ALLOW_WRITE 1
