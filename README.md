@@ -8,17 +8,87 @@ ou reset.
 > **Estado:** compila para ESP32, ESP32-S3 e ESP32-C3. A primeira versão rodou na placa da ECU
 > (ESP32-S3); a aba Código, os pontos de parada e a partida automática ainda não foram testados na placa.
 
-## Usar em qualquer projeto (Arduino, PlatformIO)
+## Como colocar no seu projeto
 
-1. Copie a pasta **`lib/webdbg`** para a pasta de bibliotecas do projeto (`lib/`, ou a pasta de
-   `lib_extra_dirs`).
-2. No ambiente do `platformio.ini`, acrescente **uma linha**:
-   ```ini
-   lib_deps = webdbg
-   ```
+São dois passos. Não precisa mexer em nenhum arquivo do código.
 
-Pronto: não precisa mexer no código. Para tirar, **comente essa linha**: o firmware volta a ser
-exatamente o de antes.
+### 1. Copiar a pasta
+
+Copie a pasta **`lib/webdbg`** deste repositório para dentro da pasta **`lib/`** do seu projeto,
+inteira, com tudo o que tem dentro:
+
+```
+SeuProjeto/
+├── platformio.ini
+├── src/
+│   └── main.cpp
+└── lib/
+    └── webdbg/              <- a pasta copiada
+        ├── library.json
+        ├── extra_script.py
+        ├── src/
+        ├── tools/
+        └── web/
+```
+
+Se o projeto guarda as bibliotecas em outra pasta (com `lib_extra_dirs`, por exemplo
+`lib_extra_dirs = esp32/lib`), copie para essa pasta: `esp32/lib/webdbg`.
+
+### 2. Acrescentar uma linha no `platformio.ini`
+
+No ambiente (`[env:...]`) do ESP32 que você grava, acrescente:
+
+```ini
+lib_deps = webdbg
+```
+
+Exemplo de ambiente completo:
+
+```ini
+[env:esp32dev]
+platform = espressif32@6.10.0
+board = esp32dev
+framework = arduino
+monitor_speed = 115200
+; Depurador web. Para tirar, comente a linha de baixo.
+lib_deps = webdbg
+```
+
+Se o ambiente já tem um `lib_deps`, acrescente o `webdbg` na lista, numa linha própria:
+
+```ini
+lib_deps =
+    outra_biblioteca
+    webdbg
+```
+
+### 3. Gravar e abrir
+
+Compile e grave como sempre (Upload). Depois:
+
+- **Se o projeto não usa Wi-Fi:** conecte o celular ou o PC na rede **`ESP-DEBUG-xxxx`** (senha
+  `debug1234`). A página abre sozinha; se não abrir, entre em `http://192.168.4.1`.
+- **Se o projeto já cria a própria rede Wi-Fi:** conecte na rede do projeto. A página abre sozinha
+  quando o projeto usa o `WebServer` do Arduino; se não abrir, entre em `http://<ip-do-esp>:8080`.
+
+O endereço também aparece no monitor serial, numa linha que começa com `[webdbg]`.
+
+### Para tirar
+
+Comente a linha no `platformio.ini` e grave de novo:
+
+```ini
+; lib_deps = webdbg
+```
+
+O firmware volta a ser o de antes. A pasta `lib/webdbg` pode ficar no projeto: sem a linha, o
+depurador não entra no firmware. (Se o código usar `DBG_TRACE`/`DBG_POINT`, só essas macros ficam,
+sem efeito.)
+
+**Requisitos:** ESP32, ESP32-S3 ou ESP32-C3, framework Arduino no PlatformIO. Testado com a
+plataforma `espressif32@6.10.0` (Arduino-ESP32 2.0.17).
+
+## O que a biblioteca faz sozinha
 
 Com a linha ativa, a biblioteca faz sozinha (pelo `lib/webdbg/extra_script.py`):
 
