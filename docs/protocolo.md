@@ -21,12 +21,13 @@ da memória (little-endian).
 | `read` | `addr`, `len` (≤ 1024) | `hex` |
 | `readm` | `items: [[addr, len], ...]` (≤ 64 itens, ≤ 4096 bytes no total) | `vals[]`: hex ou `null` se o endereço não puder ser lido |
 | `write` | `addr`, `hex` | — (só RAM de dados; desligável com `WEBDBG_ALLOW_WRITE=0`) |
-| `points` | — | `points[]` (DBG_POINT): `p` (id), `name`, `file`, `path`, `line`, `hits`, `en`, `paused` (nome da tarefa parada ou `null`); `fbp[]`: endereços de parada ativos; `stops[]`: tarefas paradas: `i` (posição), `h`, `task`, `fn` (endereço de parada), `caller` (0 nos pontos por linha), `ms`, `step` (0 = parou num ponto; 1/2/3 = chegou por um passo), `canstep` (aceita passo), `n` (número da parada: muda a cada parada, mesmo no mesmo endereço), `bt[]` (pilha, só Xtensa); `steps[]`: tarefas andando um passo: `h`, `task`, `mode`, `ms` |
+| `points` | — | `points[]` (DBG_POINT): `p` (id), `name`, `file`, `path`, `line`, `hits`, `en`, `paused` (nome da tarefa parada ou `null`); `fbp[]`: endereços de parada ativos; `stops[]`: tarefas paradas: `i` (posição), `h`, `task`, `fn` (endereço de parada), `caller` (0 nos pontos por linha), `ms`, `step` (0 = parou num ponto; 1/2/3/5 = chegou por um passo; 4 = pausada), `canstep` (aceita passo), `n` (número da parada: muda a cada parada, mesmo no mesmo endereço), `bt[]` (pilha, só Xtensa); `steps[]`: tarefas andando um passo: `h`, `task`, `mode`, `ms` |
 | `point` | `p`, `en` | ativa/desativa o DBG_POINT |
 | `go` | `p` | solta a tarefa parada no DBG_POINT |
 | `fbp` | `set: [end, ...]` (≤ 32) | troca a lista de endereços de parada. Cada endereço é o de retorno de uma chamada a `__sanitizer_cov_trace_pc` (o `bp` do `/symbols.json` diz a linha de cada um); num firmware com `-finstrument-functions`, o endereço da função |
 | `fgo` | `i` (`-1` = todas) | solta a tarefa parada num ponto de parada |
-| `fstep` | `i`, `mode` (1 entrar, 2 próxima linha, 3 sair) | solta a tarefa para andar um passo; ela para de novo no próximo bloco conforme o modo (erro se a parada não aceita passo) |
+| `fstep` | `i`, `mode` (1 entrar, 2 próxima linha, 3 sair, 5 executar até aqui), `to` (no modo 5: endereços da linha, até 8) | solta a tarefa para andar um passo; ela para de novo no próximo bloco conforme o modo (erro se a parada não aceita passo) |
+| `fpause` | `h` (tarefa) | pausa uma tarefa rodando: ela para no próximo bloco do projeto que executar (`steps[]` com `mode` 4 enquanto não chega) |
 | `fstepx` | `h` (tarefa; `0` = todas) | desiste do passo: a tarefa segue sem parar |
 | `blackbox` | — | `valid`, `reason`, `reason_str`, `uptime_ms`, `cores[]` (`seq`, `n`, `hex`), `names[]` (`[tcb, "nome"]`) |
 | `coredump` | — | `present`, `size`, `valid`, `task`, `pc`, `elf_sha256`; Xtensa: `cause`, `vaddr`, `bt[]`, `corrupted`; RISC-V: `mcause`, `mtval`, `ra`, `sp`, `stack` (hex) |

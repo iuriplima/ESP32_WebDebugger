@@ -12,9 +12,12 @@
  * bloco; "Proxima linha" so num bloco com a pilha igual ou acima da de onde saiu (mesma funcao, ou quem
  * chamou depois do retorno), pulando o que as funcoes chamadas executam; "Sair" so com a pilha acima.
  * O gancho e sempre a mesma funcao, entao o ponteiro de pilha lido nele compara as funcoes que o chamam.
+ * "Pausar" (tarefa rodando) e "Executar ate aqui" usam o mesmo mecanismo: param no proximo bloco, ou
+ * so num dos enderecos da linha escolhida.
  *
- * Estas funcoes rodam a cada bloco executado do projeto: o caminho comum (nenhum ponto nem passo ativo)
- * so le duas variaveis. Ficam na IRAM porque funcoes IRAM_ATTR do projeto tambem sao instrumentadas.
+ * O gancho roda a cada bloco executado do projeto: o caminho comum le uma variavel (webdbg_hot, que diz
+ * se ha algo ligado) e volta. Tudo aqui fica na IRAM porque funcoes IRAM_ATTR do projeto tambem sao
+ * instrumentadas. No RISC-V o gancho e em assembly (webdbg_hook_rv.S).
  */
 #include <string.h>
 #include "esp_attr.h"
@@ -27,15 +30,26 @@
 
 #define NOINSTR __attribute__((no_instrument_function))
 
+/* != 0: ha ponto, passo ou outra coisa ligada e o gancho precisa olhar o bloco (o assembly le isto) */
+DRAM_ATTR volatile uint32_t webdbg_hot;
+
 static DRAM_ATTR uint32_t s_fbp[WEBDBG_MAX_FBP];
 static DRAM_ATTR volatile int s_fbp_count;
 static DRAM_ATTR volatile bool s_fbp_seen;   /* o projeto foi compilado com -finstrument-functions */
-static DRAM_ATTR volatile bool s_tpc_seen;   /* o projeto foi compilado com -fsanitize-coverage=trace-pc */
+static DRAM_ATTR volatile bool s_tpc_seen;   /* o gancho de bloco ja rodou com algo ligado */
 static DRAM_ATTR webdbg_step_t s_steps[WEBDBG_MAX_STOPS];
 static DRAM_ATTR volatile int s_step_count;
 static uint32_t s_seq;
 static webdbg_stop_t s_stops[WEBDBG_MAX_STOPS];
 static DRAM_ATTR portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+
+IRAM_ATTR NOINSTR void webdbg_trace_pc_slow(uint32_t site, uint32_t sp, const uint32_t *sregs);
+
+/* chamado com s_mux tomado, ou onde a corrida nao importa */
+static inline void hot_update(void)
+{
+    webdbg_hot = (s_fbp_count || s_step_count) ? 1 : 0;
+}
 
 static inline __attribute__((always_inline)) uint32_t cur_sp(void)
 {
@@ -61,7 +75,7 @@ IRAM_ATTR NOINSTR static bool fbp_enabled(uint32_t fn)
 
 /* A tarefa atual estava andando um passo e chegou num bloco onde deve parar? Devolve o passo (e o
  * desliga) ou 0. Numa interrupcao nunca: a tarefa "atual" ali e a que foi interrompida. */
-IRAM_ATTR NOINSTR static int step_hit(uint32_t sp)
+IRAM_ATTR NOINSTR static int step_hit(uint32_t site, uint32_t sp)
 {
     if (xPortInIsrContext()) {
         return 0;
@@ -73,8 +87,13 @@ IRAM_ATTR NOINSTR static int step_hit(uint32_t sp)
             continue;
         }
         int mode = s->mode;
-        bool stop = mode == WEBDBG_STEP_INTO || (mode == WEBDBG_STEP_OVER && sp >= s->sp) ||
-                    (mode == WEBDBG_STEP_OUT && sp > s->sp);
+        bool stop = mode == WEBDBG_STEP_INTO || mode == WEBDBG_STEP_PAUSE ||
+                    (mode == WEBDBG_STEP_OVER && sp >= s->sp) || (mode == WEBDBG_STEP_OUT && sp > s->sp);
+        if (mode == WEBDBG_STEP_RUNTO) {
+            for (int j = 0; j < s->nto; j++) {
+                stop |= s->to[j] == site;
+            }
+        }
         if (!stop) {
             return 0;
         }
@@ -82,6 +101,7 @@ IRAM_ATTR NOINSTR static int step_hit(uint32_t sp)
         if (s->task == me) {   /* a pagina pode ter cancelado agora */
             s->task = NULL;
             s_step_count--;
+            hot_update();
         } else {
             mode = 0;
         }
@@ -100,23 +120,36 @@ static void step_drop(void *task)
             s_step_count--;
         }
     }
+    hot_update();
     taskEXIT_CRITICAL(&s_mux);
 }
 
-static void step_arm(void *task, uint32_t sp, int mode)
+static bool step_arm(void *task, uint32_t sp, int mode, const uint32_t *to, int nto)
 {
+    bool ok = false;
     taskENTER_CRITICAL(&s_mux);
     for (int k = 0; k < WEBDBG_MAX_STOPS; k++) {
+        if (s_steps[k].task == task) {
+            break;   /* ja esta andando */
+        }
         if (!s_steps[k].task) {
-            s_steps[k].sp = sp;
-            s_steps[k].mode = (uint8_t)mode;
-            s_steps[k].since = xTaskGetTickCount();
-            s_steps[k].task = task;
+            webdbg_step_t *s = &s_steps[k];
+            s->sp = sp;
+            s->mode = (uint8_t)mode;
+            s->since = xTaskGetTickCount();
+            s->nto = 0;
+            for (int j = 0; j < nto && j < WEBDBG_RUNTO_MAX; j++) {
+                s->to[s->nto++] = to[j];
+            }
+            s->task = task;
             s_step_count++;
+            ok = true;
             break;
         }
     }
+    hot_update();
     taskEXIT_CRITICAL(&s_mux);
+    return ok;
 }
 
 NOINSTR static void capture_backtrace(webdbg_stop_t *st)
@@ -167,6 +200,7 @@ NOINSTR static void pause_here(uint32_t fn, uint32_t caller, uint32_t sp, int st
     st->sp = sp;
     st->step = (uint8_t)step;
     st->step_req = 0;
+    st->nto = 0;
     st->release = false;
     st->since = xTaskGetTickCount();
     capture_backtrace(st);
@@ -177,7 +211,7 @@ NOINSTR static void pause_here(uint32_t fn, uint32_t caller, uint32_t sp, int st
     }
     int req = st->release ? st->step_req : 0;
     if (req && sp) {
-        step_arm(me, sp, req);   /* antes de soltar a posicao: a pagina ve "andando", nunca "sumiu" */
+        step_arm(me, sp, req, st->to, st->nto);   /* antes de soltar a posicao: a pagina ve "andando" */
     }
     st->task = NULL;
 }
@@ -199,19 +233,27 @@ IRAM_ATTR NOINSTR void __cyg_profile_func_exit(void *this_fn, void *call_site)
     (void)call_site;
 }
 
+#if __XTENSA__
 /* -fsanitize-coverage=trace-pc: o compilador chama isto no inicio de cada bloco de codigo (cada if,
  * else, volta de laco, case, entrada de funcao...). O endereco de retorno identifica o bloco; a pagina
  * sabe a linha de cada um (tools/webdbg_symbols.py), e um ponto ligado numa linha poe na lista os
  * enderecos dos blocos que comecam nela. A tarefa para ANTES de executar a linha. */
 IRAM_ATTR NOINSTR void __sanitizer_cov_trace_pc(void)
 {
-    s_tpc_seen = true;
-    if (s_fbp_count == 0 && s_step_count == 0) {
-        return;   /* caminho comum: nenhum ponto nem passo ativo */
+    if (!webdbg_hot) {
+        return;   /* caminho comum: nada ligado */
     }
-    uint32_t site = (uint32_t)__builtin_return_address(0);
-    uint32_t sp = cur_sp();
-    int step = s_step_count ? step_hit(sp) : 0;
+    webdbg_trace_pc_slow((uint32_t)__builtin_return_address(0), cur_sp(), NULL);
+}
+#endif
+
+/* Parte lenta do gancho (algo ligado). site: endereco do bloco; sp: ponteiro de pilha no gancho
+ * (Xtensa) ou de quem chamou (RISC-V); sregs: s0..s11 de quem chamou (RISC-V) ou NULL. */
+IRAM_ATTR NOINSTR void webdbg_trace_pc_slow(uint32_t site, uint32_t sp, const uint32_t *sregs)
+{
+    (void)sregs;
+    s_tpc_seen = true;
+    int step = s_step_count ? step_hit(site, sp) : 0;
     if (step || (s_fbp_count && fbp_enabled(site))) {
         /* quem chamou a funcao do bloco nao e conhecido aqui: a pilha (Xtensa) mostra */
         pause_here(site, 0, sp, step);
@@ -226,7 +268,7 @@ bool webdbg_fbp_available(void)
 
 bool webdbg_step_available(void)
 {
-    return s_tpc_seen;
+    return true;   /* o gancho de bloco existe; se o projeto nao foi instrumentado, nao ha onde parar */
 }
 
 int webdbg_fbp_set(const uint32_t *addrs, int n)
@@ -240,6 +282,7 @@ int webdbg_fbp_set(const uint32_t *addrs, int n)
         s_fbp[i] = addrs[i];
     }
     s_fbp_count = n;
+    hot_update();
     taskEXIT_CRITICAL(&s_mux);
     return n;
 }
@@ -267,18 +310,33 @@ void webdbg_stop_release(int idx)
     }
 }
 
-bool webdbg_stop_step(int idx, int mode)
+bool webdbg_stop_step(int idx, int mode, const uint32_t *to, int nto)
 {
-    if (idx < 0 || idx >= WEBDBG_MAX_STOPS || mode < WEBDBG_STEP_INTO || mode > WEBDBG_STEP_OUT) {
+    if (idx < 0 || idx >= WEBDBG_MAX_STOPS || mode < WEBDBG_STEP_INTO || mode > WEBDBG_STEP_RUNTO ||
+        mode == WEBDBG_STEP_PAUSE || (mode == WEBDBG_STEP_RUNTO && nto <= 0)) {
         return false;
     }
     webdbg_stop_t *st = &s_stops[idx];
     if (!st->task || !st->sp) {
         return false;   /* posicao livre, ou parada de -finstrument-functions (sem passo) */
     }
+    st->nto = 0;
+    for (int j = 0; j < nto && j < WEBDBG_RUNTO_MAX; j++) {
+        st->to[st->nto++] = to[j];
+    }
     st->step_req = (uint8_t)mode;   /* antes do release: a tarefa le os dois nessa ordem */
     st->release = true;
     return true;
+}
+
+bool webdbg_task_pause(void *task)
+{
+    for (int i = 0; i < WEBDBG_MAX_STOPS; i++) {
+        if (s_stops[i].task == task) {
+            return false;   /* ja esta parada */
+        }
+    }
+    return task && step_arm(task, 0, WEBDBG_STEP_PAUSE, NULL, 0);
 }
 
 const webdbg_step_t *webdbg_steps(void)

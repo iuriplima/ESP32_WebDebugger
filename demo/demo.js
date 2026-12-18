@@ -5,7 +5,7 @@
  * passa a conversar com este simulador em vez do websocket do ESP32. Os nomes, o codigo e os enderecos
  * sao os reais da demonstracao (symbols.json gerado do firmware.elf da demo); o comportamento das
  * tarefas e das variaveis e imitado aqui: contador, sensor, trabalho, loop do Arduino, ponto de parada
- * DBG_POINT no sensor, pontos de parada por linha, passo a passo, travamento (g_demo_modo = 1) e falha (= 2).
+ * DBG_POINT no sensor, pontos de parada por linha, passo a passo, pausar e executar ate aqui, travamento (g_demo_modo = 1) e falha (= 2).
  */
 (function () {
   'use strict';
@@ -92,6 +92,23 @@
   /* Onde a tarefa para depois de um passo, seguindo o fluxo do demo.c: { fn, l, wait (ms), cond (modo) }
    * ou null (nunca chega: a funcao nao volta, ou voltaria para codigo fora do projeto). */
   const lnOf = (fn, text) => { const T = FNTXT[fn] || {}; return (FNLINES[fn] || []).find(l => (T[l] || '').includes(text)); };
+  /* "Pausar": a proxima linha com bloco que a tarefa vai executar (null = so roda fora do projeto) */
+  function pauseTarget(task) {
+    const m = modo(), first = fn => (FNLINES[fn] || [])[0];
+    const T = (fn, l, wait) => (l ? { fn, l, wait } : null);
+    if (task === 'contador') return T('tarefa_contador', first('tarefa_contador'), rnd(100));
+    if (task === 'sensor') return T('tarefa_sensor', first('tarefa_sensor'), rnd(50));
+    if (task === 'loopTask') return T('_Z4loopv', first('_Z4loopv'), rnd(1000));
+    if (task === 'trabalho') return m === 1 ? T('funcao_que_trava', lnOf('funcao_que_trava', 'g_giros'), 0)
+      : T('tarefa_trabalho', lnOf('tarefa_trabalho', 'esp_task_wdt_reset'), rnd(20));
+    return null;
+  }
+  /* "Executar ate aqui": chega quando a tarefa passar pela linha (regra de tempo da linha) */
+  function runToTarget(task, to) {
+    const site = (to || []).find(a => SITES.get(a) && SITES.get(a).task === task);
+    const r = site && SITES.get(site), inf = site && SITEINFO.get(site);
+    return r && inf ? { fn: inf.fn, l: inf.l, wait: r.every, cond: mm => r.when(mm, up()) } : null;
+  }
   function stepTarget(fn, l, mode) {
     const m = modo(), tt = 'tarefa_trabalho', L = FNLINES[fn] || [];
     const T = (f, line, wait, cond) => (line ? { fn: f, l: line, wait: wait || 0, cond } : null);
@@ -246,14 +263,21 @@
       }
       case 'fstep': {
         const st = stops.find(x => x.i === a.i), inf = st && SITEINFO.get(st.fn);
-        if (!st || !(a.mode >= 1 && a.mode <= 3)) throw new Error('essa parada nao aceita passo');
-        const tg = inf ? stepTarget(inf.fn, inf.l, a.mode) : null;
+        if (!st || !(a.mode >= 1 && a.mode <= 5) || a.mode === 4 || (a.mode === 5 && !(a.to || []).length)) throw new Error('essa parada nao aceita passo');
+        const tg = a.mode === 5 ? runToTarget(st.task, a.to) : inf ? stepTarget(inf.fn, inf.l, a.mode) : null;
         nextHit[st.fn] = up() + (SITES.get(st.fn) ? SITES.get(st.fn).every : 20);
         stops = stops.filter(x => x !== st);
         walking.push({ h: st.h, task: st.task, mode: a.mode, since: up(), target: tg, at: up() + (tg ? tg.wait : 0) });
         return {};
       }
       case 'fstepx': walking = walking.filter(w => a.h && w.h !== a.h); return {};
+      case 'fpause': {
+        const task = Object.keys(H).find(n => H[n] === a.h);
+        if (!task || paused(a.h) || walking.some(w => w.h === a.h)) throw new Error('a tarefa ja esta parada ou andando');
+        const tg = pauseTarget(task);
+        walking.push({ h: a.h, task, mode: 4, since: up(), target: tg, at: up() + (tg ? tg.wait : 0) });
+        return {};
+      }
       case 'blackbox': return bb || { valid: false };
       case 'coredump': return coredump || { present: false, why: 'ESP_ERR_NOT_FOUND' };
       case 'coredump_erase': coredump = null; return {};
@@ -334,7 +358,7 @@
     note.className = 'alert';
     note.style.cssText = 'background:var(--accbg);border-color:var(--acc)';
     note.innerHTML = '<b>Demonstração</b> com um ESP32 simulado no navegador (nomes, código e endereços reais da demo). ' +
-      'Experimente: na aba <b>Código</b>, clique no ○ de qualquer linha (dentro de <code>calcula_algo</code>, de <code>tarefa_trabalho</code>, do <code>loop</code>…) e, com a tarefa parada, ande com <b>Próxima linha</b> (F10), <b>Entrar</b> (F11) e <b>Sair</b> (Shift+F11); na aba <b>Variáveis</b>, procure ' +
+      'Experimente: na aba <b>Tarefas</b>, pause a <code>trabalho</code> no ⏸; na aba <b>Código</b>, clique no ○ de qualquer linha e, com a tarefa parada, ande com <b>Próxima linha</b> (F10), <b>Entrar</b> (F11) e <b>Sair</b> (Shift+F11), ou clique com o botão direito numa linha: <b>Executar até aqui</b>; na aba <b>Variáveis</b>, procure ' +
       '<code>g_demo_modo</code> e mude para <b>1</b> (a tarefa trava e, 5 s depois, o "watchdog" reinicia) ou <b>2</b> (falha com core dump). ' +
       'Para usar de verdade, ponha a biblioteca no seu projeto: <a href="https://github.com/iuriplima/ESP32_WebDebugger#como-colocar-no-seu-projeto">como fazer</a>.';
     main.insertBefore(note, main.firstChild);

@@ -642,11 +642,32 @@ static void dispatch(const cJSON *rq, sb_t *o)
     } else if (!strcmp(cmd, "fgo")) {   /* {"i":posicao} ou {"i":-1} para soltar todas */
         webdbg_stop_release((int)jnum(rq, "i", -1));
         sb_printf(o, "{\"id\":%d,\"ok\":true}", id);
-    } else if (!strcmp(cmd, "fstep")) {   /* {"i":posicao,"mode":1 entrar|2 proxima linha|3 sair} */
-        if (webdbg_stop_step((int)jnum(rq, "i", -1), (int)jnum(rq, "mode", 0))) {
+    } else if (!strcmp(cmd, "fstep")) {
+        /* {"i":posicao,"mode":1 entrar|2 proxima linha|3 sair|5 executar ate aqui,"to":[end,...]} */
+        uint32_t to[WEBDBG_RUNTO_MAX];
+        int nto = 0;
+        const cJSON *it, *ja = cJSON_GetObjectItemCaseSensitive(rq, "to");
+        cJSON_ArrayForEach(it, ja) {
+            if (cJSON_IsNumber(it) && nto < WEBDBG_RUNTO_MAX) {
+                to[nto++] = (uint32_t)it->valuedouble;
+            }
+        }
+        if (webdbg_stop_step((int)jnum(rq, "i", -1), (int)jnum(rq, "mode", 0), to, nto)) {
             sb_printf(o, "{\"id\":%d,\"ok\":true}", id);
         } else {
             reply_err(o, id, "essa parada nao aceita passo");
+        }
+    } else if (!strcmp(cmd, "fpause")) {  /* {"h":tarefa}: para no proximo bloco do projeto */
+        TaskHandle_t all[WEBDBG_MAX_TASKS], h = (TaskHandle_t)(uintptr_t)jnum(rq, "h", 0);
+        int n = webdbg_task_list(all, WEBDBG_MAX_TASKS);
+        bool exists = false;
+        for (int k = 0; k < n; k++) {
+            exists |= all[k] == h;
+        }
+        if (exists && webdbg_task_pause(h)) {
+            sb_printf(o, "{\"id\":%d,\"ok\":true}", id);
+        } else {
+            reply_err(o, id, "a tarefa ja esta parada ou andando");
         }
     } else if (!strcmp(cmd, "fstepx")) {  /* {"h":tarefa} desiste do passo e deixa seguir; h=0: todas */
         webdbg_step_cancel((void *)(uintptr_t)jnum(rq, "h", 0));

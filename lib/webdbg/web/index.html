@@ -77,6 +77,9 @@ canvas.spark{vertical-align:middle}
 #stops .alert{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
 .alert.walk{background:var(--accbg);border-color:var(--acc)}
 .stepb{display:inline-flex;flex-wrap:wrap;gap:4px}
+.cmenu{position:absolute;z-index:50;background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.25);padding:4px;display:flex;flex-direction:column;min-width:230px}
+.cmenu button{background:none;border:0;color:var(--fg);text-align:left;padding:7px 10px;border-radius:5px;cursor:pointer;font:inherit}
+.cmenu button:hover{background:var(--accbg)}
 .loc{color:var(--mut);font-size:12px;margin-left:4px}
 @media (max-width:640px){main{padding:10px}.grid{grid-template-columns:1fr}.hide-sm{display:none}.codegrid{grid-template-columns:1fr}}
 </style>
@@ -113,7 +116,7 @@ canvas.spark{vertical-align:middle}
     <div class="card" style="padding:0">
       <div class="row" style="padding:10px 14px 6px;margin:0">
         <b id="cname" class="mono"></b>
-        <span class="mut small">○ clique para parar quando uma tarefa chegar na linha · ◇ DBG_POINT · faixa azul = onde o processador passa mais tempo (3 s)</span>
+        <span class="mut small">○ clique para parar quando uma tarefa chegar na linha · botão direito: executar até aqui · ◇ DBG_POINT · faixa azul = onde o processador passa mais tempo (3 s)</span>
         <label class="small" style="margin-left:auto" title="Quando uma tarefa parar num ponto, abre esta aba no arquivo e na linha"><input type="checkbox" id="autostop" checked> abrir o código quando uma tarefa parar</label>
       </div>
       <div id="cnote" class="small" style="padding:0 14px 8px"></div>
@@ -865,6 +868,11 @@ async function pollTasks() {
   St.tasksPrev = r;
   if (St.tab === 'tasks') renderTasks(r);
 }
+$('ttasks').onclick = async e => {
+  const b = e.target.closest('.tpause'); if (!b) return;
+  try { await rq('fpause', { h: +b.dataset.h }); } catch (err) { return alert(err.message); }
+  setTimeout(pollPoints, 80);
+};
 function topFnOfTask(h) {
   let best = null;
   for (let c = 0; c < St.samples.length; c++) {
@@ -876,7 +884,8 @@ function topFnOfTask(h) {
 function renderTasks(r) {
   const multi = St.info && St.info.cores > 1;
   const rows = r.tasks.slice().sort((a, b) => (St.cpu.get(b.h) || 0) - (St.cpu.get(a.h) || 0) || a.name.localeCompare(b.name));
-  let h = `<tr><th>Tarefa</th><th>Estado</th>${multi ? '<th>Núcleo</th>' : ''}<th class="n">Prio</th><th class="n">CPU %</th><th class="n">Pilha livre</th><th>Onde</th><th class="hide-sm">Mais tempo em (3 s)</th><th class="hide-sm">Último DBG_TRACE</th></tr>`;
+  const canPause = St.info && St.info.step && St.dbg && St.dbg.siteIsRet;
+  let h = `<tr>${canPause ? '<th></th>' : ''}<th>Tarefa</th><th>Estado</th>${multi ? '<th>Núcleo</th>' : ''}<th class="n">Prio</th><th class="n">CPU %</th><th class="n">Pilha livre</th><th>Onde</th><th class="hide-sm">Mais tempo em (3 s)</th><th class="hide-sm">Último DBG_TRACE</th></tr>`;
   for (const t of rows) {
     const cpu = St.cpu.get(t.h);
     const st = t.on >= 0 ? `<b>Rodando</b>` : STATE[t.state] || t.state;
@@ -884,7 +893,9 @@ function renderTasks(r) {
     const stk = t.stack < 512 ? `<span class="bad">${t.stack}</span>` : t.stack;
     const tf = topFnOfTask(t.h);
     const trace = t.tf ? `${esc(t.tf)}:${t.tl} <span class="mut">há ${fmtMs(t.ta)}</span>` : '<span class="mut">—</span>';
-    h += `<tr><td><b>${esc(t.name)}</b></td><td>${st}</td>${multi ? `<td>${core}</td>` : ''}<td class="n">${t.prio}</td><td class="n">${cpu === undefined ? '…' : cpu.toFixed(1)}</td><td class="n">${stk}</td><td>${symHtml(t.pc)}</td><td class="hide-sm">${tf ? esc(tf.f) + ` <span class="mut">${Math.round(100 * tf.k / tf.n)}%</span>` : '<span class="mut">—</span>'}</td><td class="hide-sm small">${trace}</td></tr>`;
+    const stopped = St.stops.some(x => x.h === t.h), walking = St.steps.some(x => x.h === t.h);
+    const pause = !canPause ? '' : `<td>${stopped ? '<span class="bad" title="Parada: veja o aviso no topo">⏸</span>' : walking ? '<span class="mut" title="Andando até o código do projeto">…</span>' : `<button class="b small tpause" data-h="${t.h}" title="Pausar: a tarefa para no próximo ○ que executar (só para no código do projeto)">⏸</button>`}</td>`;
+    h += `<tr>${pause}<td><b>${esc(t.name)}</b></td><td>${st}</td>${multi ? `<td>${core}</td>` : ''}<td class="n">${t.prio}</td><td class="n">${cpu === undefined ? '…' : cpu.toFixed(1)}</td><td class="n">${stk}</td><td>${symHtml(t.pc)}</td><td class="hide-sm">${tf ? esc(tf.f) + ` <span class="mut">${Math.round(100 * tf.k / tf.n)}%</span>` : '<span class="mut">—</span>'}</td><td class="hide-sm small">${trace}</td></tr>`;
   }
   $('ttasks').innerHTML = h;
 }
@@ -1029,7 +1040,7 @@ function renderStops() {
   let h = '';
   for (const s of St.stops) {
     const caller = s.caller ? ` <span class="mut">· chamada por</span> ${symHtml(s.caller, true)}` : '';
-    h += `<div class="alert">⏸ Tarefa <b>${esc(s.task)}</b> ${s.step ? 'chegou em' : 'parada em'} ${stopWhere(s)}${caller} ${stepButtons(s)}</div>`;
+    h += `<div class="alert">⏸ Tarefa <b>${esc(s.task)}</b> ${STOP_TXT[s.step] || 'chegou em'} ${stopWhere(s)}${caller} ${stepButtons(s)}</div>`;
   }
   for (const t of St.steps) {
     const slow = t.ms > 1500 ? ` <span class="mut">· há ${fmtMs(t.ms)} sem chegar: a tarefa está esperando algo, ou saiu do código do projeto</span>` : '';
@@ -1045,7 +1056,8 @@ function renderStops() {
   if (fresh && $('autostop').checked) goToStop(fresh);
 }
 /* passo a passo: os mesmos atalhos do VS Code */
-const STEP_TXT = { 1: 'entrando na próxima linha', 2: 'indo para a próxima linha', 3: 'saindo da função' };
+const STEP_TXT = { 1: 'entrando na próxima linha', 2: 'indo para a próxima linha', 3: 'saindo da função', 4: 'pausando (para quando passar pelo código do projeto)', 5: 'executando até a linha escolhida' };
+const STOP_TXT = { 0: 'parada em', 4: 'pausada em' };
 function stepButtons(s) {
   const go = `<button class="b pri sgo" data-i="${s.i}" title="Continuar (F5)">▶ Continuar</button>`;
   if (!s.canstep) return go;
@@ -1067,6 +1079,35 @@ document.addEventListener('keydown', e => {
   if (m === 0) rq('fgo', { i: s.i }).then(pollPoints, err => alert(err.message));
   else if (s.canstep) stepStop(s.i, m);
 });
+/* "Executar até aqui": a tarefa parada anda até chegar num dos endereços da linha */
+async function runTo(s, k) {
+  St.curStop = s.i;
+  try { await rq('fstep', { i: s.i, mode: 5, to: (St.dbg.lineSites.get(k) || []).slice(0, 8) }); } catch (err) { return alert(err.message); }
+  setTimeout(pollPoints, 80);
+}
+function closeMenu() { const m = $('cmenu'); if (m) m.remove(); }
+document.addEventListener('click', closeMenu);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
+/* menu do botão direito numa linha do código (no celular: segurar o dedo na linha) */
+function lineMenu(e, ln) {
+  const k = ln.firstChild.dataset.k, items = [];
+  const s = St.stops.find(x => x.i === St.curStop) || St.stops[0];
+  if (k && s && s.canstep) items.push([`▶ Executar até aqui <span class="mut">(tarefa ${esc(s.task)})</span>`, () => runTo(s, k)]);
+  if (k) items.push([St.fbp.has(k) ? '○ Tirar o ponto de parada' : '● Pôr ponto de parada', () => toggleFbp(k)]);
+  if (!items.length) return;   /* linha sem ○: fica o menu do navegador */
+  e.preventDefault(); closeMenu();
+  const m = document.createElement('div');
+  m.id = 'cmenu'; m.className = 'cmenu';
+  for (const [h, fn] of items) {
+    const b = document.createElement('button');
+    b.innerHTML = h;
+    b.onclick = ev => { ev.stopPropagation(); closeMenu(); fn(); };
+    m.appendChild(b);
+  }
+  m.style.left = Math.min(e.pageX, window.scrollX + document.documentElement.clientWidth - 250) + 'px';
+  m.style.top = e.pageY + 'px';
+  document.body.appendChild(m);
+}
 function goToStop(x) {
   if (x.s) {
     const loc = siteLoc(x.s.fn) || (St.dbg && St.dbg.fe.get(x.s.fn));
@@ -1154,7 +1195,7 @@ function openCode(f, line) {
   if (f < 0) { renderFileList(); return; }
   if (f !== St.code.f) renderCode(f);
   renderFileList();
-  const note = !St.info || St.info.fbp ? '' : '<span class="warn">Este firmware não tem os ganchos dos pontos de parada: os ○ não vão parar. Confira se o ambiente tem <span class="mono">lib_deps = webdbg</span> e compile de novo (limpo).</span>';
+  const note = !St.info || St.info.fbp || St.dbg.siteIsRet ? '' : '<span class="warn">Este firmware não tem os ganchos dos pontos de parada: os ○ não vão parar. Confira se o ambiente tem <span class="mono">lib_deps = webdbg</span> e compile de novo (limpo).</span>';
   $('cnote').innerHTML = note;
   if (line) {
     const el = St.code.rows[line - 1];
@@ -1245,6 +1286,7 @@ function updateCodeMarks() {
   }
   St.code.marked = marked;
 }
+$('cview').oncontextmenu = e => { const ln = e.target.closest('.ln'); if (ln && St.dbg) lineMenu(e, ln); };
 $('cview').onclick = async e => {
   const ln = e.target.closest('.ln'); if (!ln) return;
   const g = ln.firstChild;

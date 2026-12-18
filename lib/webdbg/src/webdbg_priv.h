@@ -81,6 +81,9 @@ webdbg_point_t *webdbg_point_find(uint32_t id);
 #define WEBDBG_STEP_INTO 1    /* proximo bloco, mesmo dentro de uma funcao chamada ("Entrar") */
 #define WEBDBG_STEP_OVER 2    /* proximo bloco desta funcao, ou de quem chamou ("Proxima linha") */
 #define WEBDBG_STEP_OUT  3    /* proximo bloco de quem chamou ("Sair da funcao") */
+#define WEBDBG_STEP_PAUSE 4   /* tarefa rodando: para no proximo bloco do projeto ("Pausar") */
+#define WEBDBG_STEP_RUNTO 5   /* para quando chegar num dos enderecos dados ("Executar ate aqui") */
+#define WEBDBG_RUNTO_MAX  8   /* enderecos de uma linha para o "Executar ate aqui" */
 
 typedef struct {
     void *volatile task;      /* tarefa parada (NULL = posicao livre) */
@@ -93,6 +96,8 @@ typedef struct {
     int depth;
     uint8_t step;             /* parou por causa de um passo (WEBDBG_STEP_*) ou 0 = ponto de parada */
     volatile uint8_t step_req; /* pedido junto com o "Continuar": anda um passo */
+    uint8_t nto;              /* "Executar ate aqui": enderecos onde parar */
+    uint32_t to[WEBDBG_RUNTO_MAX];
     volatile bool release;    /* "Continuar" */
 } webdbg_stop_t;
 
@@ -102,6 +107,8 @@ typedef struct {
     uint32_t sp;              /* ponteiro de pilha de onde ela saiu */
     uint32_t since;           /* tick em que saiu */
     uint8_t mode;             /* WEBDBG_STEP_* */
+    uint8_t nto;              /* WEBDBG_STEP_RUNTO: quantos enderecos em to[] */
+    uint32_t to[WEBDBG_RUNTO_MAX];
 } webdbg_step_t;
 
 bool webdbg_fbp_available(void);
@@ -110,7 +117,9 @@ int webdbg_fbp_set(const uint32_t *addrs, int n);
 int webdbg_fbp_get(uint32_t *out, int max);
 const webdbg_stop_t *webdbg_stops(void);
 void webdbg_stop_release(int idx);   /* -1 = todas */
-bool webdbg_stop_step(int idx, int mode);   /* solta a tarefa para andar um passo */
+/* solta a tarefa para andar um passo; no WEBDBG_STEP_RUNTO, to[] sao os enderecos onde parar */
+bool webdbg_stop_step(int idx, int mode, const uint32_t *to, int nto);
+bool webdbg_task_pause(void *task);         /* tarefa rodando para no proximo bloco do projeto */
 const webdbg_step_t *webdbg_steps(void);    /* WEBDBG_MAX_STOPS posicoes */
 void webdbg_step_cancel(void *task);        /* desiste do passo e deixa a tarefa seguir; NULL = todas */
 
