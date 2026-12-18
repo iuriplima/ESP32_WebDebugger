@@ -15,17 +15,19 @@ da memória (little-endian).
 
 | Comando | Parâmetros | Resposta |
 |---|---|---|
-| `info` | — | `chip`, `cores`, `arch` (`xtensa`/`riscv`), `idf`, `app`, `ver`, `built`, `elf_sha256`, `reset`, `reset_str`, `uptime_ms`, `tick_hz`, `heap_free`, `heap_min`, `heap_largest`, `net`, `write`, `samples_cap`, `bb`, `fbp` (o projeto tem os ganchos dos pontos de parada) |
+| `info` | — | `chip`, `cores`, `arch` (`xtensa`/`riscv`), `idf`, `app`, `ver`, `built`, `elf_sha256`, `reset`, `reset_str`, `uptime_ms`, `tick_hz`, `heap_free`, `heap_min`, `heap_largest`, `net`, `write`, `samples_cap`, `bb`, `fbp` (o projeto tem os ganchos dos pontos de parada), `step` (aceita passo a passo: `-fsanitize-coverage=trace-pc`) |
 | `tasks` | — | `tick`, `tasks[]` |
 | `samples` | `since: [seq0, seq1]` | `cores[]`: `first` (nº da 1ª amostra), `n`, `hex` (n × 24 dígitos) |
 | `read` | `addr`, `len` (≤ 1024) | `hex` |
 | `readm` | `items: [[addr, len], ...]` (≤ 64 itens, ≤ 4096 bytes no total) | `vals[]`: hex ou `null` se o endereço não puder ser lido |
 | `write` | `addr`, `hex` | — (só RAM de dados; desligável com `WEBDBG_ALLOW_WRITE=0`) |
-| `points` | — | `points[]` (DBG_POINT): `p` (id), `name`, `file`, `path`, `line`, `hits`, `en`, `paused` (nome da tarefa parada ou `null`); `fbp[]`: endereços de parada ativos; `stops[]`: tarefas paradas: `i` (posição), `h`, `task`, `fn` (endereço de parada), `caller` (0 nos pontos por linha), `ms`, `bt[]` (pilha, só Xtensa) |
+| `points` | — | `points[]` (DBG_POINT): `p` (id), `name`, `file`, `path`, `line`, `hits`, `en`, `paused` (nome da tarefa parada ou `null`); `fbp[]`: endereços de parada ativos; `stops[]`: tarefas paradas: `i` (posição), `h`, `task`, `fn` (endereço de parada), `caller` (0 nos pontos por linha), `ms`, `step` (0 = parou num ponto; 1/2/3 = chegou por um passo), `canstep` (aceita passo), `n` (número da parada: muda a cada parada, mesmo no mesmo endereço), `bt[]` (pilha, só Xtensa); `steps[]`: tarefas andando um passo: `h`, `task`, `mode`, `ms` |
 | `point` | `p`, `en` | ativa/desativa o DBG_POINT |
 | `go` | `p` | solta a tarefa parada no DBG_POINT |
 | `fbp` | `set: [end, ...]` (≤ 32) | troca a lista de endereços de parada. Cada endereço é o de retorno de uma chamada a `__sanitizer_cov_trace_pc` (o `bp` do `/symbols.json` diz a linha de cada um); num firmware com `-finstrument-functions`, o endereço da função |
 | `fgo` | `i` (`-1` = todas) | solta a tarefa parada num ponto de parada |
+| `fstep` | `i`, `mode` (1 entrar, 2 próxima linha, 3 sair) | solta a tarefa para andar um passo; ela para de novo no próximo bloco conforme o modo (erro se a parada não aceita passo) |
+| `fstepx` | `h` (tarefa; `0` = todas) | desiste do passo: a tarefa segue sem parar |
 | `blackbox` | — | `valid`, `reason`, `reason_str`, `uptime_ms`, `cores[]` (`seq`, `n`, `hex`), `names[]` (`[tcb, "nome"]`) |
 | `coredump` | — | `present`, `size`, `valid`, `task`, `pc`, `elf_sha256`; Xtensa: `cause`, `vaddr`, `bt[]`, `corrupted`; RISC-V: `mcause`, `mtval`, `ra`, `sp`, `stack` (hex) |
 | `coredump_erase` | — | — |

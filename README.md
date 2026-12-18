@@ -9,7 +9,7 @@ ou reset.
 de verdade, com um ESP32 simulado e o código da demo. Não precisa de placa.
 
 > **Estado:** compila para ESP32, ESP32-S3 e ESP32-C3. A primeira versão rodou na placa da ECU
-> (ESP32-S3); a aba Código, os pontos de parada e a partida automática ainda não foram testados na placa.
+> (ESP32-S3); a aba Código, os pontos de parada, o passo a passo e a partida automática ainda não foram testados na placa.
 
 ## Como colocar no seu projeto
 
@@ -180,7 +180,7 @@ e publicar o conteúdo de `demo/_site` no branch `gh-pages` do repositório.
 | Aba | Conteúdo |
 |---|---|
 | **Tarefas** | Cada tarefa do FreeRTOS: estado, núcleo, prioridade, CPU %, sobra de pilha, onde está agora, função em que passa mais tempo e o último `DBG_TRACE()` |
-| **Código** | Os arquivos `.c`/`.cpp` do projeto, com realce. Clicar no ○ de uma linha liga um ponto de parada nela: a tarefa que chegar na linha fica parada antes de executá-la até clicar em Continuar (o resto segue rodando), e o topo da página mostra quem parou, onde e a pilha. Os ◇ são os `DBG_POINT`. Uma faixa azul mostra em que linhas o processador passa mais tempo |
+| **Código** | Os arquivos `.c`/`.cpp` do projeto, com realce. Clicar no ○ de uma linha liga um ponto de parada nela: a tarefa que chegar na linha fica parada antes de executá-la até clicar em Continuar (o resto segue rodando), e o topo da página mostra quem parou, onde e a pilha. Parada, a tarefa anda passo a passo como no VS Code: **Próxima linha** (F10), **Entrar** (F11), **Sair da função** (Shift+F11) e **Continuar** (F5). Os ◇ são os `DBG_POINT`. Uma faixa azul mostra em que linhas o processador passa mais tempo |
 | **Onde está** | Por núcleo: o que está rodando agora, % por tarefa e as funções que mais aparecem. Avisa "parece preso" quando uma função ocupa 90%+ do núcleo por 2 s |
 | **Variáveis** | Procura variáveis globais e `static` pelo nome, mostra o valor ao vivo (com gráfico) e permite alterar. Tipos: inteiros, float, bool, texto, hex, vetores (`índice=valor` para alterar um item) |
 | **Pontos de parada** | Lista das linhas com ponto de parada e dos `DBG_POINT("nome")`, com passagens e situação |
@@ -204,6 +204,11 @@ sem os dados embutidos, o botão **Carregar .elf** traz os nomes à mão
   `if`/`else`, volta de laço, `case`...). Na compilação, o script acha no `.elf` o endereço de cada
   chamada e a linha dela; clicar numa linha manda ao ESP32 os endereços dos blocos que começam ali.
   Se o endereço estiver na lista, a tarefa dorme ali até o Continuar.
+- **Passo a passo:** o Continuar pode levar um passo. A tarefa segue e para no próximo bloco que
+  ela mesma executar, escolhido pelo ponteiro de pilha lido no gancho (a pilha cresce para baixo):
+  "Entrar" para em qualquer bloco; "Próxima linha" só com a pilha igual ou acima da de onde saiu
+  (a mesma função, ou quem chamou depois do retorno), pulando o que as funções chamadas fazem;
+  "Sair" só com a pilha acima. As outras tarefas seguem rodando.
 - **Caixa-preta:** as últimas 64 amostras de cada núcleo e os nomes das tarefas ficam numa área
   da memória RTC que não é zerada no reset.
 - **Dados de depuração:** `lib/webdbg/tools/webdbg_symbols.py` lê do `.elf` a tabela de símbolos e,
@@ -218,9 +223,12 @@ sem os dados embutidos, o botão **Carregar .elf** traz os nomes à mão
 - **Pontos de parada:** nas linhas onde começa um bloco de código (as que têm ○). Declarações,
   comentários, continuação de uma expressão e linhas que o otimizador juntou com outras não têm.
   No máximo 32 endereços ligados ao mesmo tempo (uma linha pode ter mais de um). Bibliotecas
-  baixadas (`.pio/libdeps`) e o framework ficam sem os ganchos. Sem JTAG não dá para andar passo a
-  passo nem ver variáveis locais. Não ponha ponto em código que roda com interrupções desligadas
-  ou dentro de seção crítica.
+  baixadas (`.pio/libdeps`) e o framework ficam sem os ganchos. Sem JTAG não dá para ver variáveis
+  locais. Não ponha ponto em código que roda com interrupções desligadas ou dentro de seção crítica.
+- **Passo a passo:** anda de ○ em ○, não de linha em linha: linhas seguidas sem desvio formam um só
+  bloco. Se a tarefa voltar para código fora do projeto (por exemplo, sair do `loop()` ou de uma
+  tarefa), o passo só termina quando ela entrar de novo no código do projeto; a página mostra
+  "andando…" e o botão **Deixar seguir** desiste do passo.
 - **Partida automática:** se o projeto só ligar o Wi-Fi depois de 5 s, o depurador já terá criado a
   rede própria. Nesse caso force o modo com `-DWEBDBG_WIFI_MODE=2` (espera o Wi-Fi do projeto) ou
   aumente `-DWEBDBG_AUTO_WAIT_MS`. O portal só se pendura no `WebServer` do Arduino.
@@ -231,7 +239,7 @@ sem os dados embutidos, o botão **Carregar .elf** traz os nomes à mão
 - O watchdog do Arduino é fixo em 5 s e a otimização é `-Os`. Variáveis locais não aparecem; as
   globais e `static` sim.
 - `DBG_POINT` e `DBG_TRACE` não podem ser usados dentro de interrupção.
-- Uma tarefa parada num ponto de parada que esteja vigiada pelo watchdog dispara o watchdog.
+- Uma tarefa parada (num ponto ou entre passos) que esteja vigiada pelo watchdog dispara o watchdog.
 - A página lê e escreve a memória do chip: deixe a senha do AP ou use `WEBDBG_ALLOW_WRITE=0`, e
   não deixe o depurador ligado em produção.
 

@@ -72,26 +72,47 @@ bool webdbg_trace_get(void *task, const char **file, int *line, uint32_t *tick);
 webdbg_point_t *webdbg_points_first(void);
 webdbg_point_t *webdbg_point_find(uint32_t id);
 
-/* ---- webdbg_breaks.c: pontos de parada na entrada de funcoes (-finstrument-functions) ----------- */
+/* ---- webdbg_breaks.c: pontos de parada e passo a passo ------------------------------------------ */
 #define WEBDBG_MAX_FBP   32   /* enderecos com ponto ativo ao mesmo tempo (uma linha pode ter mais de um bloco) */
 #define WEBDBG_MAX_STOPS 8    /* tarefas paradas ao mesmo tempo */
 #define WEBDBG_STOP_BT   16   /* niveis da pilha de chamadas guardados (so Xtensa) */
 
+/* passo a passo: ate onde a tarefa anda antes de parar de novo */
+#define WEBDBG_STEP_INTO 1    /* proximo bloco, mesmo dentro de uma funcao chamada ("Entrar") */
+#define WEBDBG_STEP_OVER 2    /* proximo bloco desta funcao, ou de quem chamou ("Proxima linha") */
+#define WEBDBG_STEP_OUT  3    /* proximo bloco de quem chamou ("Sair da funcao") */
+
 typedef struct {
     void *volatile task;      /* tarefa parada (NULL = posicao livre) */
-    uint32_t fn;              /* funcao em que parou */
-    uint32_t caller;          /* endereco de onde ela foi chamada */
+    uint32_t fn;              /* endereco em que parou (bloco, ou funcao com -finstrument-functions) */
+    uint32_t caller;          /* endereco de onde ela foi chamada (0 = desconhecido) */
     uint32_t since;           /* tick em que parou */
+    uint32_t seq;             /* numero da parada (a pagina ve que e outra, mesmo no mesmo endereco) */
+    uint32_t sp;             /* ponteiro de pilha no gancho (0 = sem passo a passo) */
     uint32_t bt[WEBDBG_STOP_BT];
     int depth;
+    uint8_t step;             /* parou por causa de um passo (WEBDBG_STEP_*) ou 0 = ponto de parada */
+    volatile uint8_t step_req; /* pedido junto com o "Continuar": anda um passo */
     volatile bool release;    /* "Continuar" */
 } webdbg_stop_t;
 
+/* tarefa andando um passo (ainda nao chegou no bloco onde vai parar) */
+typedef struct {
+    void *volatile task;      /* NULL = posicao livre */
+    uint32_t sp;              /* ponteiro de pilha de onde ela saiu */
+    uint32_t since;           /* tick em que saiu */
+    uint8_t mode;             /* WEBDBG_STEP_* */
+} webdbg_step_t;
+
 bool webdbg_fbp_available(void);
+bool webdbg_step_available(void);   /* firmware com -fsanitize-coverage=trace-pc */
 int webdbg_fbp_set(const uint32_t *addrs, int n);
 int webdbg_fbp_get(uint32_t *out, int max);
 const webdbg_stop_t *webdbg_stops(void);
 void webdbg_stop_release(int idx);   /* -1 = todas */
+bool webdbg_stop_step(int idx, int mode);   /* solta a tarefa para andar um passo */
+const webdbg_step_t *webdbg_steps(void);    /* WEBDBG_MAX_STOPS posicoes */
+void webdbg_step_cancel(void *task);        /* desiste do passo e deixa a tarefa seguir; NULL = todas */
 
 /* ---- webdbg_wifi.cpp ------------------------------------------------------------------------------ */
 /* modo: 0 AP proprio, 1 STA, 2 Wi-Fi do projeto (ver WEBDBG_WIFI_MODE) */

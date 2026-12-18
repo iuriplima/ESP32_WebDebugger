@@ -266,9 +266,10 @@ static void cmd_info(int id, sb_t *o)
               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     sb_printf(o, "\"net\":");
     sb_str(o, webdbg_wifi_desc());
-    sb_printf(o, ",\"write\":%s,\"samples_cap\":%u,\"bb\":%s,\"fbp\":%s}", WEBDBG_ALLOW_WRITE ? "true" : "false",
-              (unsigned)webdbg_sampler_capacity(), webdbg_blackbox()->valid ? "true" : "false",
-              webdbg_fbp_available() ? "true" : "false");
+    sb_printf(o, ",\"write\":%s,\"samples_cap\":%u,\"bb\":%s,\"fbp\":%s,\"step\":%s}",
+              WEBDBG_ALLOW_WRITE ? "true" : "false", (unsigned)webdbg_sampler_capacity(),
+              webdbg_blackbox()->valid ? "true" : "false", webdbg_fbp_available() ? "true" : "false",
+              webdbg_step_available() ? "true" : "false");
 }
 
 static void cmd_tasks(int id, sb_t *o)
@@ -466,7 +467,7 @@ static void cmd_points(int id, sb_t *o)
         }
         sb_putc(o, '}');
     }
-    /* pontos de entrada de funcao ativos e tarefas paradas neles */
+    /* enderecos de parada ativos, tarefas paradas e tarefas andando um passo */
     uint32_t fbp[WEBDBG_MAX_FBP];
     int nf = webdbg_fbp_get(fbp, WEBDBG_MAX_FBP);
     sb_printf(o, "],\"fbp\":[");
@@ -484,12 +485,25 @@ static void cmd_points(int id, sb_t *o)
         }
         sb_printf(o, "%s{\"i\":%d,\"h\":%" PRIu32 ",\"task\":", ns++ ? "," : "", k, (uint32_t)t);
         sb_str(o, pcTaskGetName((TaskHandle_t)t));
-        sb_printf(o, ",\"fn\":%" PRIu32 ",\"caller\":%" PRIu32 ",\"ms\":%" PRIu32 ",\"bt\":[", st[k].fn, st[k].caller,
-                  (uint32_t)((now - st[k].since) * portTICK_PERIOD_MS));
+        sb_printf(o, ",\"fn\":%" PRIu32 ",\"caller\":%" PRIu32 ",\"ms\":%" PRIu32 ",\"step\":%d,\"canstep\":%s,\"n\":%" PRIu32 ",\"bt\":[",
+                  st[k].fn, st[k].caller, (uint32_t)((now - st[k].since) * portTICK_PERIOD_MS), st[k].step,
+                  st[k].sp ? "true" : "false", st[k].seq);
         for (int b = 0; b < st[k].depth; b++) {
             sb_printf(o, "%s%" PRIu32, b ? "," : "", st[k].bt[b]);
         }
         sb_printf(o, "]}");
+    }
+    sb_printf(o, "],\"steps\":[");
+    const webdbg_step_t *sp = webdbg_steps();
+    ns = 0;
+    for (int k = 0; k < WEBDBG_MAX_STOPS; k++) {
+        void *t = sp[k].task;
+        if (!t) {
+            continue;
+        }
+        sb_printf(o, "%s{\"h\":%" PRIu32 ",\"task\":", ns++ ? "," : "", (uint32_t)t);
+        sb_str(o, pcTaskGetName((TaskHandle_t)t));
+        sb_printf(o, ",\"mode\":%d,\"ms\":%" PRIu32 "}", sp[k].mode, (uint32_t)((now - sp[k].since) * portTICK_PERIOD_MS));
     }
     sb_printf(o, "]}");
 }
@@ -627,6 +641,15 @@ static void dispatch(const cJSON *rq, sb_t *o)
         cmd_fbp(id, rq, o);
     } else if (!strcmp(cmd, "fgo")) {   /* {"i":posicao} ou {"i":-1} para soltar todas */
         webdbg_stop_release((int)jnum(rq, "i", -1));
+        sb_printf(o, "{\"id\":%d,\"ok\":true}", id);
+    } else if (!strcmp(cmd, "fstep")) {   /* {"i":posicao,"mode":1 entrar|2 proxima linha|3 sair} */
+        if (webdbg_stop_step((int)jnum(rq, "i", -1), (int)jnum(rq, "mode", 0))) {
+            sb_printf(o, "{\"id\":%d,\"ok\":true}", id);
+        } else {
+            reply_err(o, id, "essa parada nao aceita passo");
+        }
+    } else if (!strcmp(cmd, "fstepx")) {  /* {"h":tarefa} desiste do passo e deixa seguir; h=0: todas */
+        webdbg_step_cancel((void *)(uintptr_t)jnum(rq, "h", 0));
         sb_printf(o, "{\"id\":%d,\"ok\":true}", id);
     } else if (!strcmp(cmd, "coredump")) {
         cmd_coredump(id, o);

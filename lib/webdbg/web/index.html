@@ -75,6 +75,8 @@ canvas.spark{vertical-align:middle}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]) .tk-c{color:#7fb36b}:root:not([data-theme=light]) .tk-s{color:#f0a070}:root:not([data-theme=light]) .tk-k{color:#c4a0ff}:root:not([data-theme=light]) .tk-p{color:#5fc8d8}:root:not([data-theme=light]) .tk-n{color:#7cc4f5}}
 :root[data-theme=dark] .tk-c{color:#7fb36b}:root[data-theme=dark] .tk-s{color:#f0a070}:root[data-theme=dark] .tk-k{color:#c4a0ff}:root[data-theme=dark] .tk-p{color:#5fc8d8}:root[data-theme=dark] .tk-n{color:#7cc4f5}
 #stops .alert{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
+.alert.walk{background:var(--accbg);border-color:var(--acc)}
+.stepb{display:inline-flex;flex-wrap:wrap;gap:4px}
 .loc{color:var(--mut);font-size:12px;margin-left:4px}
 @media (max-width:640px){main{padding:10px}.grid{grid-template-columns:1fr}.hide-sm{display:none}.codegrid{grid-template-columns:1fr}}
 </style>
@@ -535,7 +537,7 @@ const St = {
   taskName: new Map(), tasksPrev: null, cpu: new Map(),
   seq: [0, 0], samples: [[], []], lost: 0,
   tab: 'tasks',
-  dbg: null, fbp: new Set(), points: [], stops: [], stopKeys: new Set(), code: { f: -1, rows: [], marked: [] }
+  dbg: null, fbp: new Set(), points: [], stops: [], steps: [], curStop: -1, stopKeys: new Set(), code: { f: -1, rows: [], marked: [] }
 };
 const MAXS = 10000;   /* amostras guardadas por nucleo (10 s a 1 kHz) */
 
@@ -968,7 +970,7 @@ $('vaddbtn').onclick = () => {
 /* roda sempre: a faixa "tarefa parada" aparece em qualquer aba */
 async function pollPoints() {
   const r = await rq('points');
-  St.points = r.points; St.stops = r.stops || [];
+  St.points = r.points; St.stops = r.stops || []; St.steps = r.steps || [];
   /* depois de um reset o ESP volta sem os pontos: manda de novo */
   const dev = (r.fbp || []).slice().sort().join(), mine = St.dbg ? fbpSites().sort().join() : dev;
   if (St.dbg && dev !== mine) syncFbp();
@@ -1017,16 +1019,21 @@ function renderStops() {
   /* tarefa que acabou de parar: leva ao codigo, como o VS Code faz num breakpoint */
   const keys = new Set();
   let fresh = null;
-  for (const s of St.stops) { const k = `s${s.i}:${s.h}:${s.fn}`; keys.add(k); if (!St.stopKeys.has(k) && !fresh) fresh = { s }; }
+  for (const s of St.stops) { const k = `s${s.i}:${s.h}:${s.fn}:${s.n || 0}`; keys.add(k); if (!St.stopKeys.has(k) && !fresh) fresh = { s }; }
   for (const p of St.points) if (p.paused) { const k = `p${p.p}:${p.paused}`; keys.add(k); if (!St.stopKeys.has(k) && !fresh) fresh = { p }; }
   St.stopKeys = keys;
-  document.title = keys.size ? '⏸ ESP32 Web Debugger' : 'ESP32 Web Debugger';
+  if (fresh && fresh.s) St.curStop = fresh.s.i;
+  if (!St.stops.some(s => s.i === St.curStop)) St.curStop = St.stops.length ? St.stops[0].i : -1;
+  document.title = keys.size ? '⏸ ESP32 Web Debugger' : St.steps.length ? '⏩ ESP32 Web Debugger' : 'ESP32 Web Debugger';
 
   let h = '';
   for (const s of St.stops) {
     const caller = s.caller ? ` <span class="mut">· chamada por</span> ${symHtml(s.caller, true)}` : '';
-    h += `<div class="alert">⏸ Tarefa <b>${esc(s.task)}</b> parada em ${stopWhere(s)}${caller}
-      <button class="b pri sgo" data-i="${s.i}">Continuar</button></div>`;
+    h += `<div class="alert">⏸ Tarefa <b>${esc(s.task)}</b> ${s.step ? 'chegou em' : 'parada em'} ${stopWhere(s)}${caller} ${stepButtons(s)}</div>`;
+  }
+  for (const t of St.steps) {
+    const slow = t.ms > 1500 ? ` <span class="mut">· há ${fmtMs(t.ms)} sem chegar: a tarefa está esperando algo, ou saiu do código do projeto</span>` : '';
+    h += `<div class="alert walk">⏩ Tarefa <b>${esc(t.task)}</b> ${STEP_TXT[t.mode] || 'andando'}…${slow} <button class="b sx" data-h="${t.h}" title="Desiste do passo: a tarefa segue normalmente">Deixar seguir</button></div>`;
   }
   for (const p of St.points) if (p.paused) {
     const fi = fileIdxOf(p.path);
@@ -1037,6 +1044,29 @@ function renderStops() {
   renderCallStack();
   if (fresh && $('autostop').checked) goToStop(fresh);
 }
+/* passo a passo: os mesmos atalhos do VS Code */
+const STEP_TXT = { 1: 'entrando na próxima linha', 2: 'indo para a próxima linha', 3: 'saindo da função' };
+function stepButtons(s) {
+  const go = `<button class="b pri sgo" data-i="${s.i}" title="Continuar (F5)">▶ Continuar</button>`;
+  if (!s.canstep) return go;
+  return `<span class="stepb">${go}<button class="b sstep" data-i="${s.i}" data-m="2" title="Próxima linha (F10): anda até a próxima linha com ○ desta função, sem entrar nas funções chamadas">⤼ Próxima linha</button>`
+    + `<button class="b sstep" data-i="${s.i}" data-m="1" title="Entrar (F11): anda até a próxima linha com ○, mesmo dentro de uma função chamada">↘ Entrar</button>`
+    + `<button class="b sstep" data-i="${s.i}" data-m="3" title="Sair da função (Shift+F11): anda até voltar para quem chamou">↗ Sair</button></span>`;
+}
+async function stepStop(i, mode) {
+  St.curStop = i;
+  try { await rq('fstep', { i, mode }); } catch (err) { return alert(err.message); }
+  setTimeout(pollPoints, 80);   /* a tarefa costuma chegar na linha seguinte em milissegundos */
+}
+document.addEventListener('keydown', e => {
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.ctrlKey || e.altKey || e.metaKey) return;
+  const m = e.key === 'F5' ? 0 : e.key === 'F10' ? 2 : e.key === 'F11' ? (e.shiftKey ? 3 : 1) : -1;
+  const s = m < 0 ? null : St.stops.find(x => x.i === St.curStop) || St.stops[0];
+  if (!s) return;   /* nada parado: as teclas fazem o de sempre (F5 recarrega) */
+  e.preventDefault();
+  if (m === 0) rq('fgo', { i: s.i }).then(pollPoints, err => alert(err.message));
+  else if (s.canstep) stepStop(s.i, m);
+});
 function goToStop(x) {
   if (x.s) {
     const loc = siteLoc(x.s.fn) || (St.dbg && St.dbg.fe.get(x.s.fn));
@@ -1053,7 +1083,7 @@ function renderCallStack() {
   if (!St.stops.length && !pts.length) { if (!el.hidden) { el.hidden = true; el.innerHTML = ''; } return; }
   let h = '<h3>⏸ Tarefas paradas <span class="mut small" style="font-weight:normal">clique num nível da pilha para ver a linha</span></h3>';
   for (const s of St.stops) {
-    h += `<div style="margin:8px 0"><b>${esc(s.task)}</b> <button class="b pri sgo" data-i="${s.i}">Continuar</button>
+    h += `<div style="margin:8px 0"><b>${esc(s.task)}</b> ${stepButtons(s)}
       <ol class="small" style="margin:4px 0 0">${stopFrames(s).map(f => `<li>${f}</li>`).join('')}</ol></div>`;
   }
   for (const p of pts) {
@@ -1068,6 +1098,8 @@ function renderCallStack() {
 async function stopButtons(e) {
   const b = e.target.closest('button'); if (!b) return;
   if (b.classList.contains('sgo')) await rq('fgo', { i: +b.dataset.i }).catch(err => alert(err.message));
+  if (b.classList.contains('sstep')) return stepStop(+b.dataset.i, +b.dataset.m);
+  if (b.classList.contains('sx')) await rq('fstepx', { h: +b.dataset.h }).catch(err => alert(err.message));
   if (b.classList.contains('sgoall')) {
     await rq('fgo', { i: -1 }).catch(err => alert(err.message));
     for (const p of St.points) if (p.paused) await rq('go', { p: p.p }).catch(() => {});
