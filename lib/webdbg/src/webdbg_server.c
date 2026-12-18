@@ -491,6 +491,10 @@ static void cmd_points(int id, sb_t *o)
         for (int b = 0; b < st[k].depth; b++) {
             sb_printf(o, "%s%" PRIu32, b ? "," : "", st[k].bt[b]);
         }
+        sb_printf(o, "],\"fsp\":%" PRIu32 ",\"regs\":[", st[k].fsp);
+        for (int r = 0; r < st[k].nregs; r++) {
+            sb_printf(o, "%s%" PRIu32, r ? "," : "", st[k].regs[r]);
+        }
         sb_printf(o, "]}");
     }
     sb_printf(o, "],\"steps\":[");

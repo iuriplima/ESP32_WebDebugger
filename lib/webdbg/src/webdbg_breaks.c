@@ -26,6 +26,12 @@
 #include "webdbg_priv.h"
 #if __XTENSA__
 #include "esp_debug_helpers.h"
+#include "xtensa/hal.h"
+#endif
+#if WEBDBG_IDF5
+#include "esp_memory_utils.h"
+#else
+#include "soc/soc_memory_types.h"
 #endif
 
 #define NOINSTR __attribute__((no_instrument_function))
@@ -171,8 +177,50 @@ NOINSTR static void capture_backtrace(webdbg_stop_t *st)
 #endif
 }
 
-/* sp: ponteiro de pilha no gancho (0 = esta parada nao aceita passo); step: parou por um passo */
-NOINSTR static void pause_here(uint32_t fn, uint32_t caller, uint32_t sp, int step)
+/* Registradores da funcao parada, onde o compilador deixa parametros e variaveis locais.
+ * Xtensa (janelas de registradores, chamada call8): forca o "spill" de todas as janelas para a pilha;
+ * a0..a3 da funcao ficam nos 16 bytes abaixo do ponteiro de pilha do gancho (area base) e a4..a7 nos
+ * bytes 32..20 abaixo do ponteiro de pilha de quem chamou a funcao (area extra), que por sua vez esta
+ * na area base dela (sp - 12). So a0..a7 sobrevivem a chamada do gancho; a8..a15 a chamada usa.
+ * RISC-V: o gancho em assembly ja guardou s0..s11 (os que sobrevivem a chamadas). */
+NOINSTR static void capture_regs(webdbg_stop_t *st, uint32_t sp, const uint32_t *sregs)
+{
+    st->nregs = 0;
+    st->fsp = 0;
+#if __XTENSA__
+    (void)sregs;
+    xthal_window_spill();
+    const uint32_t *base = (const uint32_t *)(sp - 16);
+    if (!esp_ptr_in_dram(base) || !esp_ptr_in_dram(base + 3)) {
+        return;
+    }
+    uint32_t fsp = base[1];
+    if (!esp_ptr_in_dram((void *)(fsp - 12))) {
+        return;
+    }
+    uint32_t csp = *(const uint32_t *)(fsp - 12);
+    const uint32_t *extra = (const uint32_t *)(csp - 32);
+    if (!esp_ptr_in_dram(extra) || !esp_ptr_in_dram(extra + 3)) {
+        return;
+    }
+    for (int i = 0; i < 4; i++) {
+        st->regs[i] = base[i];
+        st->regs[4 + i] = extra[i];
+    }
+    st->fsp = fsp;
+    st->nregs = 8;
+#else
+    if (sregs) {
+        memcpy(st->regs, sregs, 12 * sizeof(uint32_t));
+        st->fsp = sp;
+        st->nregs = 12;
+    }
+#endif
+}
+
+/* sp: ponteiro de pilha no gancho (0 = esta parada nao aceita passo); step: parou por um passo;
+ * sregs: registradores salvos pelo gancho (RISC-V) */
+NOINSTR static void pause_here(uint32_t fn, uint32_t caller, uint32_t sp, int step, const uint32_t *sregs)
 {
     if (xPortInIsrContext() || xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) {
         return;
@@ -204,6 +252,11 @@ NOINSTR static void pause_here(uint32_t fn, uint32_t caller, uint32_t sp, int st
     st->release = false;
     st->since = xTaskGetTickCount();
     capture_backtrace(st);
+    if (sp) {
+        capture_regs(st, sp, sregs);
+    } else {
+        st->nregs = 0;
+    }
     /* Espera dormindo: o resto do sistema (e o servidor da pagina) continua rodando. Parada de ponto
      * acaba tambem se o ponto for desligado; parada de passo so com o "Continuar". */
     while (!st->release && (step || fbp_enabled(fn))) {
@@ -223,7 +276,7 @@ IRAM_ATTR NOINSTR void __cyg_profile_func_enter(void *this_fn, void *call_site)
         return;   /* caminho comum: nenhum ponto ativo */
     }
     if (fbp_enabled((uint32_t)this_fn)) {
-        pause_here((uint32_t)this_fn, (uint32_t)call_site, 0, 0);
+        pause_here((uint32_t)this_fn, (uint32_t)call_site, 0, 0, NULL);
     }
 }
 
@@ -251,12 +304,11 @@ IRAM_ATTR NOINSTR void __sanitizer_cov_trace_pc(void)
  * (Xtensa) ou de quem chamou (RISC-V); sregs: s0..s11 de quem chamou (RISC-V) ou NULL. */
 IRAM_ATTR NOINSTR void webdbg_trace_pc_slow(uint32_t site, uint32_t sp, const uint32_t *sregs)
 {
-    (void)sregs;
     s_tpc_seen = true;
     int step = s_step_count ? step_hit(site, sp) : 0;
     if (step || (s_fbp_count && fbp_enabled(site))) {
         /* quem chamou a funcao do bloco nao e conhecido aqui: a pilha (Xtensa) mostra */
-        pause_here(site, 0, sp, step);
+        pause_here(site, 0, sp, step, sregs);
     }
 }
 

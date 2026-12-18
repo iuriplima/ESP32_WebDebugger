@@ -98,6 +98,11 @@ typedef struct {
     volatile uint8_t step_req; /* pedido junto com o "Continuar": anda um passo */
     uint8_t nto;              /* "Executar ate aqui": enderecos onde parar */
     uint32_t to[WEBDBG_RUNTO_MAX];
+    /* registradores da funcao parada (para as variaveis locais): Xtensa a0..a7 (nregs 8),
+     * RISC-V s0..s11 (nregs 12); fsp = ponteiro de pilha dela. nregs 0 = nao capturados. */
+    uint8_t nregs;
+    uint32_t fsp;
+    uint32_t regs[12];
     volatile bool release;    /* "Continuar" */
 } webdbg_stop_t;
 

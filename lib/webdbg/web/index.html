@@ -524,6 +524,103 @@ const Core = (() => {
     return '?';
   }
 
+  /* ---- variaveis locais: onde estao na parada (expressoes DWARF de local) ----
+   * ctx: { reg(n) -> valor ou undefined (registrador que a chamada do gancho estragou), cfa }
+   * Devolve { mem: endereco } | { bytes } | { err: 'motivo' }. pieces: junta pedacos (registradores). */
+  function evalExpr(hex, ctx) {
+    const b = hexToBytes(hex), st = [];
+    const pieces = [];
+    let p = 0, loc = null;
+    const u32 = v => v >>> 0;
+    const uleb = () => { let r = 0, sh = 0, x; do { x = b[p++]; r += (x & 0x7f) * 2 ** sh; sh += 7; } while (x & 0x80); return r; };
+    const sleb = () => { let r = 0, sh = 0, x; do { x = b[p++]; r += (x & 0x7f) * 2 ** sh; sh += 7; } while (x & 0x80); if (x & 0x40) r -= 2 ** sh; return r; };
+    const reg = n => { const v = ctx.reg(n); if (v === undefined) throw new Error('reg'); return v; };
+    const le32 = v => new Uint8Array(new Uint32Array([u32(v)]).buffer);
+    try {
+      while (p < b.length) {
+        const op = b[p++];
+        if (op >= 0x30 && op <= 0x4f) st.push(op - 0x30);
+        else if (op >= 0x50 && op <= 0x6f) loc = { bytes: le32(reg(op - 0x50)) };
+        else if (op >= 0x70 && op <= 0x8f) { const n = op - 0x70, o = sleb(); st.push(u32(reg(n) + o)); }
+        else switch (op) {
+          case 0x03: st.push(b[p] | b[p + 1] << 8 | b[p + 2] << 16 | (b[p + 3] << 24 >>> 0)); st[st.length - 1] >>>= 0; p += 4; break;
+          case 0x08: st.push(b[p++]); break;
+          case 0x09: st.push((b[p++] << 24) >> 24); break;
+          case 0x0a: st.push(b[p] | b[p + 1] << 8); p += 2; break;
+          case 0x0b: st.push(((b[p] | b[p + 1] << 8) << 16) >> 16); p += 2; break;
+          case 0x0c: st.push(u32(b[p] | b[p + 1] << 8 | b[p + 2] << 16 | b[p + 3] << 24)); p += 4; break;
+          case 0x0d: st.push(b[p] | b[p + 1] << 8 | b[p + 2] << 16 | b[p + 3] << 24); p += 4; break;
+          case 0x10: st.push(uleb()); break;
+          case 0x11: st.push(sleb()); break;
+          case 0x12: st.push(st[st.length - 1]); break;
+          case 0x13: st.pop(); break;
+          case 0x16: { const a = st.pop(), c = st.pop(); st.push(a, c); break; }
+          case 0x1a: { const a = st.pop(); st.push(u32(st.pop() & a)); break; }
+          case 0x1c: { const a = st.pop(); st.push(u32(st.pop() - a)); break; }
+          case 0x1e: { const a = st.pop(); st.push(u32(Math.imul(st.pop(), a))); break; }
+          case 0x1f: st.push(u32(-st.pop())); break;
+          case 0x20: st.push(u32(~st.pop())); break;
+          case 0x21: { const a = st.pop(); st.push(u32(st.pop() | a)); break; }
+          case 0x22: { const a = st.pop(); st.push(u32(st.pop() + a)); break; }
+          case 0x23: st.push(u32(st.pop() + uleb())); break;
+          case 0x24: { const a = st.pop(); st.push(u32(st.pop() << a)); break; }
+          case 0x25: { const a = st.pop(); st.push(st.pop() >>> a); break; }
+          case 0x26: { const a = st.pop(); st.push(u32(st.pop() >> a)); break; }
+          case 0x27: { const a = st.pop(); st.push(u32(st.pop() ^ a)); break; }
+          case 0x90: loc = { bytes: le32(reg(uleb())) }; break;
+          case 0x91: { const o = sleb(); if (ctx.fb === undefined) throw new Error('fb'); st.push(u32(ctx.fb + o)); break; }
+          case 0x92: { const n = uleb(), o = sleb(); st.push(u32(reg(n) + o)); break; }
+          case 0x93: {   /* piece: este pedaco termina aqui */
+            const n = uleb();
+            if (!loc && st.length) loc = { mem: st.pop() };
+            pieces.push({ n, loc }); loc = null; break;
+          }
+          case 0x96: break;
+          case 0x9c: if (ctx.cfa === undefined) throw new Error('cfa'); st.push(ctx.cfa); break;
+          case 0x9e: { const n = uleb(); loc = { bytes: b.slice(p, p + n) }; p += n; break; }
+          case 0x9f: loc = { bytes: le32(st.pop()) }; break;
+          case 0xa3: case 0xf3: return { err: 'valor de entrada (já não existe neste ponto)' };
+          case 0xf2: case 0xa0: return { err: 'otimizada' };
+          default: return { err: 'expressão não suportada (0x' + op.toString(16) + ')' };
+        }
+      }
+    } catch (e) {
+      return { err: e.message === 'reg' ? 'num registrador que a chamada usa (sem valor aqui)' : 'sem o quadro da função' };
+    }
+    if (pieces.length) {
+      if (pieces.some(x => !x.loc || x.loc.mem !== undefined)) return { err: 'em pedaços na memória (não suportado)' };
+      const out = new Uint8Array(pieces.reduce((t, x) => t + x.n, 0));
+      let o = 0;
+      for (const x of pieces) { out.set(x.loc.bytes.slice(0, x.n), o); o += x.n; }
+      return { bytes: out };
+    }
+    if (loc) return loc;
+    if (st.length) return { mem: st.pop() };
+    return { err: 'otimizada' };
+  }
+  /* loc do symbols.json ("x" expressao, "l" lista por faixa, "k" constante) no endereco pc */
+  function evalLoc(loc, pc, ctx) {
+    if (!loc) return { err: 'otimizada' };
+    if (loc[0] === 'k') {
+      if (typeof loc[1] === 'string') return { bytes: hexToBytes(loc[1]) };
+      const v = loc[1], out = new Uint8Array(8), dv = new DataView(out.buffer);
+      dv.setUint32(0, v >>> 0, true); dv.setUint32(4, v < 0 ? 0xffffffff : Math.floor(v / 2 ** 32), true);
+      return { bytes: out };
+    }
+    if (loc[0] === 'x') return evalExpr(loc[1], ctx);
+    const e = loc[1].find(r => r[0] <= pc && pc < r[1]);
+    return e ? evalExpr(e[2], ctx) : { err: 'otimizada (não existe neste ponto)' };
+  }
+  /* CFA da funcao no endereco pc: regra do .debug_frame [[pc, registrador, deslocamento], ...] */
+  function cfaAt(rows, pc, reg) {
+    let r = null;
+    for (const x of rows || []) if (x[0] <= pc) r = x;
+    if (!r || r[1] < 0) return undefined;
+    const v = reg(r[1]);
+    return v === undefined ? undefined : (v + r[2]) >>> 0;
+  }
+  const inScope = (sc, pc) => !sc || sc.some(r => r[0] <= pc && pc < r[1]);
+
   /* endereco -> {f: indice do arquivo, l: linha}. rows = [end, arquivo, linha, ...] ordenado por end;
    * arquivo -1 = codigo de fora do projeto, -2 = fim de sequencia (endereco sem linha). */
   function makeLineMap(rows) {
@@ -581,7 +678,7 @@ const Core = (() => {
     return { html: out, inC: false };
   }
 
-  return { makeLineMap, declLine, hlLine, sha256hex, parseElf, demangle, makeSymbolizer, hexToBytes, bytesToHex, u32le, decodeSamples, TYPES, autoType, decodeValue, encodeValue, tyStrip, typeName, typeSize, fmtTyped };
+  return { makeLineMap, declLine, hlLine, sha256hex, parseElf, demangle, makeSymbolizer, hexToBytes, bytesToHex, u32le, decodeSamples, TYPES, autoType, decodeValue, encodeValue, tyStrip, typeName, typeSize, fmtTyped, evalExpr, evalLoc, cfaAt, inScope };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 /* ==CORE-FIM== */
@@ -642,7 +739,7 @@ const St = {
   taskName: new Map(), tasksPrev: null, cpu: new Map(),
   seq: [0, 0], samples: [[], []], lost: 0,
   tab: 'tasks',
-  dbg: null, fbp: new Set(), points: [], stops: [], steps: [], curStop: -1, stopKeys: new Set(), code: { f: -1, rows: [], marked: [] }
+  dbg: null, fbp: new Set(), points: [], stops: [], steps: [], curStop: -1, stopKeys: new Set(), locals: new Map(), code: { f: -1, rows: [], marked: [] }
 };
 const MAXS = 10000;   /* amostras guardadas por nucleo (10 s a 1 kHz) */
 
@@ -1087,6 +1184,8 @@ $('vaddbtn').onclick = () => {
 async function pollPoints() {
   const r = await rq('points');
   St.points = r.points; St.stops = r.stops || []; St.steps = r.steps || [];
+  const live = new Set(St.stops.map(stopKey));
+  for (const k of St.locals.keys()) if (!live.has(k)) St.locals.delete(k);
   /* depois de um reset o ESP volta sem os pontos: manda de novo */
   const dev = (r.fbp || []).slice().sort().join(), mine = St.dbg ? fbpSites().sort().join() : dev;
   if (St.dbg && dev !== mine) syncFbp();
@@ -1112,7 +1211,63 @@ function renderPointsTable() {
   }
   $('tpoints').innerHTML = h;
 }
-const NOISE = /^(__cyg_profile_func_enter|__sanitizer_cov_trace_pc|pause_here|capture_backtrace|esp_backtrace_get_start|fbp_enabled)$/;
+/* ---- variáveis locais da função parada ----
+ * Registradores que a parada traz (regs) por número DWARF: Xtensa a0..a7 = 0..7 (a8..a15 a chamada do
+ * gancho usa); RISC-V sp = 2, s0..s1 = 8..9, s2..s11 = 18..27 (os outros a chamada estraga). */
+const stopKey = s => s.i + ':' + (s.n || 0) + ':' + s.fn;
+function stopRegs(s) {
+  const r = s.regs || [];
+  if (!r.length) return () => undefined;
+  if (St.info && St.info.arch === 'riscv') return n => n === 2 ? s.fsp : n === 8 || n === 9 ? r[n - 8] : n >= 18 && n <= 27 ? r[n - 16] : undefined;
+  return n => n >= 0 && n < 8 ? r[n] >>> 0 : undefined;
+}
+async function computeLocals(s) {
+  const key = stopKey(s), out = { fn: siteFn(s.fn), rows: null };
+  St.locals.set(key, out);
+  const pc = St.dbg.siteIsRet ? s.fn - 1 : s.fn;
+  const fn = St.dbg.lv.find(f => f[0] <= pc && pc < f[1]);
+  if (!fn) { out.rows = []; out.note = 'sem informação de variáveis para esta função'; return; }
+  if (!s.regs || !s.regs.length) out.note = 'esta parada não trouxe os registradores: só aparecem as constantes e as globais';
+  const reg = stopRegs(s), ty = St.dbg.ty;
+  const cfa = Core.cfaAt(fn[3], pc, reg);
+  const ctx = { reg, cfa, fb: fn[2] === '9c' ? cfa : undefined };
+  if (fn[2] && fn[2] !== '9c') { const r = Core.evalExpr(fn[2], ctx); if (r.mem !== undefined) ctx.fb = r.mem; }
+  const rows = [], reads = [];
+  for (const [name, t, kind, scope, loc] of fn[4]) {
+    if (!Core.inScope(scope, pc)) continue;
+    const size = Core.typeSize(ty, t) || 4;
+    const r = Core.evalLoc(loc, pc, ctx);
+    const row = { name, t, param: kind === 0, size, text: null, err: r.err };
+    if (r.bytes) row.text = Core.fmtTyped(ty, t, r.bytes.length >= size ? r.bytes : padTo(r.bytes, size));
+    else if (r.mem !== undefined) { row.addr = r.mem; reads.push(row); }
+    rows.push(row);
+  }
+  if (reads.length) {
+    try {
+      const v = await rq('readm', { items: reads.map(r => [r.addr, Math.min(r.size, 256)]) });
+      reads.forEach((r, i) => { if (v.vals[i] === null) r.err = 'endereço não legível'; else r.text = Core.fmtTyped(ty, r.t, Core.hexToBytes(v.vals[i])); });
+    } catch (e) { for (const r of reads) r.err = 'não deu para ler: ' + e.message; }
+  }
+  rows.sort((a, b) => (b.param - a.param));
+  out.rows = rows;
+  renderCallStack();
+}
+function padTo(b, n) { const o = new Uint8Array(n); o.set(b.slice(0, n)); return o; }
+function localsHtml(s) {
+  if (!St.dbg || !St.dbg.lv.length) return '';
+  const L = St.locals.get(stopKey(s));
+  if (!L) { computeLocals(s); return '<div class="mut small">lendo as variáveis locais…</div>'; }
+  if (!L.rows) return '<div class="mut small">lendo as variáveis locais…</div>';
+  let h = `<div class="small" style="margin-top:6px"><b>Variáveis de ${esc(L.fn)}</b>${L.note ? ` <span class="mut">· ${esc(L.note)}</span>` : ''}</div>`;
+  if (!L.rows.length) return h + '<div class="mut small">nenhuma neste ponto</div>';
+  h += '<table class="small" style="margin-top:2px">';
+  for (const r of L.rows) {
+    const v = r.text !== null ? `<span class="mono">${esc(r.text)}</span>` : `<span class="mut">${esc(r.err || '?')}</span>`;
+    h += `<tr><td class="mono"><b>${esc(r.name)}</b>${r.param ? ' <span class="pill">parâmetro</span>' : ''}</td><td class="mut mono">${esc(Core.typeName(St.dbg.ty, r.t))}</td><td>${v}</td></tr>`;
+  }
+  return h + '</table>';
+}
+const NOISE = /^(__cyg_profile_func_enter|__sanitizer_cov_trace_pc|webdbg_trace_pc_slow|pause_here|capture_backtrace|capture_regs|esp_backtrace_get_start|fbp_enabled)$/;
 /* "funcao arquivo:linha" de onde a tarefa parou */
 function stopWhere(s) {
   const loc = siteLoc(s.fn), name = siteFn(s.fn);
@@ -1230,7 +1385,7 @@ function renderCallStack() {
   let h = '<h3>⏸ Tarefas paradas <span class="mut small" style="font-weight:normal">clique num nível da pilha para ver a linha</span></h3>';
   for (const s of St.stops) {
     h += `<div style="margin:8px 0"><b>${esc(s.task)}</b> ${stepButtons(s)}
-      <ol class="small" style="margin:4px 0 0">${stopFrames(s).map(f => `<li>${f}</li>`).join('')}</ol></div>`;
+      <ol class="small" style="margin:4px 0 0">${stopFrames(s).map(f => `<li>${f}</li>`).join('')}</ol>${localsHtml(s)}</div>`;
   }
   for (const p of pts) {
     const fi = fileIdxOf(p.path);
@@ -1440,8 +1595,16 @@ async function showHover(cx, cy, px, py) {
   vtip.style.top = (py + 16) + 'px';
   vtip.hidden = false;
 }
-/* variáveis locais: entram com as paradas (ver localsOf) */
-function localNamed() { return null; }
+/* local da tarefa parada com esse nome, se o arquivo aberto é o da parada (valor já lido) */
+function localNamed(name, f) {
+  for (const s of St.stops) {
+    const L = St.locals.get(stopKey(s)), loc = siteLoc(s.fn);
+    if (!L || !L.rows || !loc || loc.f !== f) continue;
+    const v = L.rows.find(r => r.name === name);
+    if (v) return { t: v.t, text: v.text, where: (v.param ? 'parâmetro' : 'local') + ' de ' + L.fn + ' (tarefa ' + s.task + ')' };
+  }
+  return null;
+}
 $('cview').addEventListener('mousemove', e => { clearTimeout(hoverT); hoverT = setTimeout(() => showHover(e.clientX, e.clientY, e.pageX, e.pageY), 300); });
 $('cview').addEventListener('mouseleave', hideTip);
 $('cview').addEventListener('scroll', hideTip);

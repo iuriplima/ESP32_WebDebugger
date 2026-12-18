@@ -5,7 +5,7 @@
  * passa a conversar com este simulador em vez do websocket do ESP32. Os nomes, o codigo e os enderecos
  * sao os reais da demonstracao (symbols.json gerado do firmware.elf da demo); o comportamento das
  * tarefas e das variaveis e imitado aqui: contador, sensor, trabalho, loop do Arduino, ponto de parada
- * DBG_POINT no sensor, pontos de parada por linha, passo a passo, pausar e executar ate aqui, travamento (g_demo_modo = 1) e falha (= 2).
+ * DBG_POINT no sensor, pontos de parada por linha, passo a passo, pausar e executar ate aqui, variaveis locais, travamento (g_demo_modo = 1) e falha (= 2).
  */
 (function () {
   'use strict';
@@ -58,7 +58,41 @@
   const hex = b => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
   function readHex(addr, len) {
     const m = objAt(addr, len);
-    return m ? hex(m.b.subarray(addr - m.a, addr - m.a + len)) : hex(new Uint8Array(len));
+    if (m) return hex(m.b.subarray(addr - m.a, addr - m.a + len));
+    const b = new Uint8Array(len);
+    for (let k = 0; k < len; k++) b[k] = stackMem.get(addr + k) || 0;   /* pilha das tarefas paradas */
+    return hex(b);
+  }
+
+  /* ---- variaveis locais: registradores e pilha de mentira, coerentes com o DWARF da demo ---------- */
+  const stackMem = new Map();   /* endereco -> byte */
+  const STACK = { contador: 0x3ffb4000, sensor: 0x3ffb5000, trabalho: 0x3ffb6000, loopTask: 0x3ffb7000 };
+  function plausible(name, t) {
+    const size = Core.typeSize(doc.ty, t) || 4, out = new Uint8Array(Math.max(size, 4)), dv = new DataView(out.buffer);
+    const e = doc.ty[Core.tyStrip(doc.ty, t)];
+    if (e && e[0] === 'b' && e[3] === 4) { dv.setFloat32(0, name === 't' ? (up() / 50 * 0.05) % 1000 : Math.random() * 100, true); return out; }
+    const v = { i: rnd(20000), acc: rnd(0x7fffffff), n: 20000 }[name];
+    dv.setUint32(0, v !== undefined ? v : e && e[0] === 'p' ? 0 : rnd(100), true);
+    return out;
+  }
+  function fakeFrame(site, task) {
+    const regs = [0, 0, 0, 0, 0, 0, 0, 0], fsp = (STACK[task] || 0x3ffb8000) + 0x200;
+    regs[1] = fsp;   /* a1 = ponteiro de pilha da funcao parada */
+    const pc = site - 1, fn = (doc.lv || []).find(f => f[0] <= pc && pc < f[1]);
+    if (!fn || typeof Core === 'undefined') return { regs, fsp };
+    const reg = n => (n < 8 ? regs[n] : undefined), cfa = Core.cfaAt(fn[3], pc, reg);
+    for (const [name, t, , scope, loc] of fn[4]) {
+      if (!loc || !Core.inScope(scope, pc)) continue;
+      const hx = loc[0] === 'x' ? loc[1] : loc[0] === 'l' ? (loc[1].find(r => r[0] <= pc && pc < r[1]) || [])[2] : null;
+      if (!hx) continue;
+      const op = parseInt(hx.slice(0, 2), 16), val = plausible(name, t);
+      if (hx.length === 2 && op >= 0x50 && op <= 0x57 && op !== 0x51) regs[op - 0x50] = new DataView(val.buffer).getUint32(0, true);
+      else if (op === 0x91 || (op >= 0x70 && op <= 0x77)) {
+        const r = Core.evalExpr(hx, { reg, cfa, fb: cfa });
+        if (r.mem !== undefined) val.forEach((x, k) => stackMem.set(r.mem + k, x));
+      }
+    }
+    return { regs, fsp };
   }
 
   /* ---- reinicio simulado (watchdog, falha ou "Reiniciar ESP32") --------------------------------- */
@@ -85,7 +119,8 @@
   function makeStop(site, task, bt, step) {
     let i = 0; while (stops.some(s => s.i === i)) i++;
     if (!step) walking = walking.filter(w => w.h !== H[task]);   /* caiu num ponto antes de chegar: fica so a parada */
-    stops.push({ i, h: H[task], task, fn: site, caller: 0, since: up(), bt, step: step || 0, n: ++stopSeq });
+    const fr = fakeFrame(site, task);
+    stops.push({ i, h: H[task], task, fn: site, caller: 0, since: up(), bt, step: step || 0, n: ++stopSeq, regs: fr.regs, fsp: fr.fsp });
   }
 
   /* ---- passo a passo ----------------------------------------------------------------------------- */
@@ -250,7 +285,7 @@
       }
       case 'points':
         return { points: [{ p: point.p, name: point.name, file: point.file, path: point.path, line: point.line, hits: point.hits, en: point.en, paused: point.paused }],
-          fbp, stops: stops.map(s => ({ i: s.i, h: s.h, task: s.task, fn: s.fn, caller: s.caller, ms: up() - s.since, step: s.step, canstep: true, n: s.n, bt: s.bt })),
+          fbp, stops: stops.map(s => ({ i: s.i, h: s.h, task: s.task, fn: s.fn, caller: s.caller, ms: up() - s.since, step: s.step, canstep: true, n: s.n, bt: s.bt, regs: s.regs, fsp: s.fsp })),
           steps: walking.map(w => ({ h: w.h, task: w.task, mode: w.mode, ms: up() - w.since })) };
       case 'point': point.en = !!a.en; if (!point.en) point.paused = null; return {};
       case 'go': point.paused = null; point.lastT = up(); return {};

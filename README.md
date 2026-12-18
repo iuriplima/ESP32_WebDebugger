@@ -180,7 +180,7 @@ e publicar o conteúdo de `demo/_site` no branch `gh-pages` do repositório.
 | Aba | Conteúdo |
 |---|---|
 | **Tarefas** | Cada tarefa do FreeRTOS: estado, núcleo, prioridade, CPU %, sobra de pilha, onde está agora, função em que passa mais tempo e o último `DBG_TRACE()`. O ⏸ pausa a tarefa no próximo ○ que ela executar |
-| **Código** | Os arquivos `.c`/`.cpp` do projeto, com realce. Clicar no ○ de uma linha liga um ponto de parada nela: a tarefa que chegar na linha fica parada antes de executá-la até clicar em Continuar (o resto segue rodando), e o topo da página mostra quem parou, onde e a pilha. Parada, a tarefa anda passo a passo como no VS Code: **Próxima linha** (F10), **Entrar** (F11), **Sair da função** (Shift+F11) e **Continuar** (F5); o botão direito numa linha tem **Executar até aqui**. Passar o mouse sobre uma variável global ou `static` mostra o valor atual, com o tipo dela (struct, vetor, texto, float...). Os ◇ são os `DBG_POINT`. Uma faixa azul mostra em que linhas o processador passa mais tempo |
+| **Código** | Os arquivos `.c`/`.cpp` do projeto, com realce. Clicar no ○ de uma linha liga um ponto de parada nela: a tarefa que chegar na linha fica parada antes de executá-la até clicar em Continuar (o resto segue rodando), e o topo da página mostra quem parou, onde, a pilha e os parâmetros e variáveis locais da função parada. Parada, a tarefa anda passo a passo como no VS Code: **Próxima linha** (F10), **Entrar** (F11), **Sair da função** (Shift+F11) e **Continuar** (F5); o botão direito numa linha tem **Executar até aqui**. Passar o mouse sobre uma variável global, `static` ou local da tarefa parada mostra o valor atual, com o tipo dela (struct, vetor, texto, float...). Os ◇ são os `DBG_POINT`. Uma faixa azul mostra em que linhas o processador passa mais tempo |
 | **Onde está** | Por núcleo: o que está rodando agora, % por tarefa e as funções que mais aparecem. Avisa "parece preso" quando uma função ocupa 90%+ do núcleo por 2 s |
 | **Variáveis** | Procura variáveis globais e `static` pelo nome, mostra o valor ao vivo (com gráfico) e permite alterar. Tipos: inteiros, float, bool, texto, hex, vetores (`índice=valor` para alterar um item) |
 | **Pontos de parada** | Lista das linhas com ponto de parada e dos `DBG_POINT("nome")`, com passagens e situação |
@@ -210,6 +210,10 @@ sem os dados embutidos, o botão **Carregar .elf** traz os nomes à mão
   (a mesma função, ou quem chamou depois do retorno), pulando o que as funções chamadas fazem;
   "Sair" só com a pilha acima. As outras tarefas seguem rodando. "Pausar" (aba Tarefas) e "Executar
   até aqui" usam o mesmo mecanismo: param no próximo bloco, ou só num dos blocos da linha escolhida.
+- **Variáveis locais:** na parada, o ESP32 guarda os registradores da função parada (Xtensa:
+  força as janelas de registradores para a pilha e lê `a0`..`a7`; RISC-V: o gancho em assembly salva
+  `s0`..`s11`). A página avalia onde o DWARF diz que cada variável está naquele endereço (registrador,
+  pilha pelo CFA do `.debug_frame`, constante) e lê a memória que precisar.
 - **Caixa-preta:** as últimas 64 amostras de cada núcleo e os nomes das tarefas ficam numa área
   da memória RTC que não é zerada no reset.
 - **Dados de depuração:** `lib/webdbg/tools/webdbg_symbols.py` lê do `.elf` a tabela de símbolos e,
@@ -225,8 +229,14 @@ sem os dados embutidos, o botão **Carregar .elf** traz os nomes à mão
 - **Pontos de parada:** nas linhas onde começa um bloco de código (as que têm ○). Declarações,
   comentários, continuação de uma expressão e linhas que o otimizador juntou com outras não têm.
   No máximo 32 endereços ligados ao mesmo tempo (uma linha pode ter mais de um). Bibliotecas
-  baixadas (`.pio/libdeps`) e o framework ficam sem os ganchos. Sem JTAG não dá para ver variáveis
-  locais. Não ponha ponto em código que roda com interrupções desligadas ou dentro de seção crítica.
+  baixadas (`.pio/libdeps`) e o framework ficam sem os ganchos. Não ponha ponto em código que roda
+  com interrupções desligadas ou dentro de seção crítica.
+- **Variáveis locais:** só da função onde a tarefa parou (não dos níveis de cima da pilha). Com a
+  otimização `-Os`, parte delas o compilador tira do ponto ou deixa num registrador que a chamada do
+  gancho usa; aparecem como "otimizada" ou "sem valor aqui", como no GDB. Para ver quase todas,
+  compile o projeto com `build_flags = -Og` enquanto depura. A leitura dos registradores no Xtensa
+  (janelas de registradores) segue o ABI e o DWARF conferidos no `.elf`, mas ainda não foi validada na
+  placa.
 - **Passo a passo:** anda de ○ em ○, não de linha em linha: linhas seguidas sem desvio formam um só
   bloco. Se a tarefa voltar para código fora do projeto (por exemplo, sair do `loop()` ou de uma
   tarefa), o passo só termina quando ela entrar de novo no código do projeto; a página mostra
